@@ -98,12 +98,12 @@ def main(sdk):
         if not same:
             sys.exit(f"FAILED: {name} differs inside the package")
     digest = hashlib.sha256(package.read_bytes()).hexdigest()
-    (deliverables / "SHA256SUMS.txt").write_text(f"{digest}  {package.name}\n", encoding="utf-8")
+    (deliverables / "SHA256SUMS.txt").write_text(f"{digest}  {package.name}\n", encoding="utf-8", newline="\n")
     (deliverables / "package_manifest.json").write_text(json.dumps({
         "title": TITLE, "app_id": APP_ID, "content_id": CONTENT_ID, "version": version(), "app_ver": app_version,
         "package": package.name, "size_bytes": package.stat().st_size, "sha256": digest,
         "files": [{"file": n, "bytes": len(b), "sha256": hashlib.sha256(b).hexdigest()} for n, b in sorted(packed.items())],
-    }, indent=2) + "\n", encoding="utf-8")
+    }, indent=2) + "\n", encoding="utf-8", newline="\n")
     print(f"{package.name} {version()} {package.stat().st_size} bytes sha256 {digest}")
 
 
