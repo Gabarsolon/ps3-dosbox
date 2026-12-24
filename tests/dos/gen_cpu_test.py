@@ -1,0 +1,510 @@
+#!/usr/bin/env python3
+"""Writes a DOS program (nasm source) that runs random x86 instructions and
+saves all registers, flags and touched memory to a file.
+
+  gen_cpu_test.py <seed> <16|32> <output name> [int|string|flow|fpu|mix]
+
+16 = real mode, 32 = 32-bit code in protected mode. The same program is run
+with the interpreter and with the recompiler; the files have to be equal.
+"""
+import random
+import sys
+
+seed, bits, name = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+kind = sys.argv[4] if len(sys.argv) > 4 else "mix"
+R = random.Random(seed * 1000 + bits)
+BLOCKS = int(sys.argv[5]) if len(sys.argv) > 5 else 330
+
+R32 = ["eax", "ebx", "ecx", "edx", "esi", "edi", "ebp"]
+R16 = [r[1:] for r in R32]
+R8 = ["al", "bl", "cl", "dl", "ah", "bh", "ch", "dh"]
+REGS = {8: R8, 16: R16, 32: R32}
+PTR = {8: "byte", 16: "word", 32: "dword"}
+CC = ["o", "no", "c", "nc", "z", "nz", "na", "a", "s", "ns", "pe", "po", "l", "nl", "ng", "g"]
+INTERESTING = [0, 1, 2, 0x7F, 0x80, 0xFF, 0x100, 0x7FFF, 0x8000, 0xFFFF, 0x10000,
+               0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0xFFFF8000, 0xFFFFFF80]
+label = 0
+
+
+def imm(size=32):
+    v = R.choice(INTERESTING) if R.random() < 0.5 else R.getrandbits(32)
+    return v & ((1 << size) - 1)
+
+
+def new_label():
+    global label
+    label += 1
+    return "L%d" % label
+
+
+def size():
+    return R.choice([8, 16, 32])
+
+
+def mem(avoid=()):
+    """Returns (setup lines, address, registers used); addresses stay in 0..4095."""
+    disp = R.randrange(0, 1800)
+    how = R.randrange(8)
+    if how == 0:
+        return [], "[%d]" % disp, []
+    if how <= 3:
+        base, index = R.choice([("bx", "si"), ("bx", "di"), ("bp", "si"), ("bp", "di"),
+                                ("si", None), ("di", None), ("bx", None), ("bp", None)])
+        lines = ["mov %s,%d" % (base, R.randrange(0, 1000))]
+        if index:
+            lines.append("mov %s,%d" % (index, R.randrange(0, 1000)))
+        # negative displacement wraps at 64K
+        if R.random() < 0.3:
+            lines[0] = "mov %s,%d" % (base, 2000 + R.randrange(0, 900))
+            disp = -R.randrange(1, 1900)
+        seg = "ds:" if base == "bp" else ""
+        a = "[%s%s%s%+d]" % (seg, base, "+" + index if index else "", disp)
+        return lines, a, [base, index]
+    base = R.choice(R32)
+    lines = ["mov %s,%d" % (base, R.randrange(0, 600))]
+    if R.random() < 0.4:
+        return lines, "[ds:%s%+d]" % (base, R.choice([disp, disp & 0x7F])), [base]
+    index = R.choice([r for r in R32 if r != base])
+    scale = R.choice([1, 2, 4, 8])
+    lines.append("mov %s,%d" % (index, R.randrange(0, 1000 // scale)))
+    return lines, "[ds:%s+%s*%d+%d]" % (base, index, scale, disp), [base, index]
+
+
+def rm(sz):
+    if R.random() < 0.5:
+        return [], R.choice(REGS[sz])
+    lines, a, _ = mem()
+    return lines, "%s %s" % (PTR[sz], a)
+
+
+def i_alu():
+    op = R.choice(["add", "or", "adc", "sbb", "and", "sub", "xor", "cmp", "test"])
+    sz = size()
+    form = R.randrange(4)
+    if form == 0:
+        return ["%s %s,%s" % (op, R.choice(REGS[sz]), R.choice(REGS[sz]))]
+    if form == 1:
+        l, a, _ = mem()
+        return l + ["%s %s %s,%s" % (op, PTR[sz], a, R.choice(REGS[sz]))]
+    if form == 2 and op != "test":
+        l, a, _ = mem()
+        return l + ["%s %s,%s %s" % (op, R.choice(REGS[sz]), PTR[sz], a)]
+    l, d = rm(sz)
+    return l + ["%s %s,%s" % (op, d, "strict %s %d" % (PTR[sz], imm(sz)) if R.random() < 0.5 else R.randrange(0, 127))]
+
+
+def i_unary():
+    sz = size()
+    l, d = rm(sz)
+    return l + ["%s %s" % (R.choice(["inc", "dec", "neg", "not"]), d)]
+
+
+def i_shift():
+    op = R.choice(["shl", "shr", "sar", "rol", "ror", "rcl", "rcr"])
+    sz = size()
+    l, d = rm(sz)
+    c = R.choice(["1", "cl", str(R.randrange(0, 40))])
+    return l + ["%s %s,%s" % (op, d, c)]
+
+
+def i_dshift():
+    # the auxiliary carry is undefined after a double shift
+    return i_dshift_raw() + ["lahf", "and ah,0EFh", "sahf"]
+
+
+def i_dshift_raw():
+    sz = R.choice([16, 32])
+    l, d = rm(sz)
+    c = R.choice(["cl", str(R.randrange(0, 32))])
+    # counts above the operand size are undefined
+    pre = ["and cl,15"] if c == "cl" else []
+    if c != "cl":
+        c = str(int(c) % sz)
+    return pre + l + ["%s %s,%s,%s" % (R.choice(["shld", "shrd"]), d, R.choice(REGS[sz]), c)] if c != "cl" \
+        else l + ["mov cl,%d" % R.randrange(0, 16), "%s %s,%s,cl" % (R.choice(["shld", "shrd"]),
+                                                                     R.choice([r for r in REGS[sz] if r[-2:] != "cx"]),
+                                                                     R.choice(REGS[sz]))]
+
+
+def i_mul():
+    # the zero and sign flags are undefined after a multiplication
+    return i_mul_raw() + ["sbb bp,bp"]
+
+
+def i_mul_raw():
+    sz = size()
+    l, d = rm(sz)
+    k = R.randrange(5)
+    if k < 2:
+        return l + ["%s %s" % (["mul", "imul"][k], d)]
+    sz = R.choice([16, 32])
+    l, d = rm(sz)
+    if k == 2:
+        return l + ["imul %s,%s" % (R.choice(REGS[sz]), d)]
+    return l + ["imul %s,%s,%s" % (R.choice(REGS[sz]), d, R.choice([R.randrange(-128, 127), imm(sz)]))]
+
+
+def i_div():
+    # all flags are undefined after a division
+    return i_div_raw() + ["or ax,ax"]
+
+
+def i_div_raw():
+    sz = size()
+    a, d = {8: ("ax", None), 16: ("ax", "dx"), 32: ("eax", "edx")}[sz]
+    div = {8: ["bl", "cl", "dh"], 16: ["bx", "si", "cx"], 32: ["ebx", "edi", "ecx"]}[sz]
+    c = R.choice(div)
+    if R.random() < 0.5:
+        pre = ["mov ah,0"] if sz == 8 else ["xor %s,%s" % (d, d)]
+        return ["or %s,1" % c] + pre + ["div %s" % c]
+    pre = ["cbw"] if sz == 8 else ["cwd" if sz == 16 else "cdq"]
+    # a positive divisor above 1 never overflows
+    return ["and %s,%d" % (c, (1 << (sz - 1)) - 1), "or %s,2" % c] + pre + ["idiv %s" % c]
+
+
+def i_mov():
+    k = R.randrange(11)
+    sz = size()
+    l, a, _ = mem()
+    r = R.choice(REGS[sz])
+    if k == 0:
+        return l + ["mov %s,%s %s" % (r, PTR[sz], a)]
+    if k == 1:
+        return l + ["mov %s %s,%s" % (PTR[sz], a, r)]
+    if k == 2:
+        return ["mov %s,%d" % (r, imm(sz))]
+    if k == 3:
+        return l + ["mov %s %s,%d" % (PTR[sz], a, imm(sz))]
+    if k == 4:
+        l, d = rm(sz)
+        return l + ["xchg %s,%s" % (d, r)]
+    if k == 5:
+        ds, ss = R.choice([(16, 8), (32, 8), (32, 16)])
+        l, d = rm(ss)
+        return l + ["%s %s,%s" % (R.choice(["movzx", "movsx"]), R.choice(REGS[ds]), d)]
+    if k == 6:
+        return l + ["lea %s,%s" % (R.choice(R.choice([R16, R32])), a.replace("ds:", ""))]
+    if k == 7:
+        return [R.choice(["cbw", "cwde", "cwd", "cdq", "lahf", "sahf", "cmc", "stc", "clc", "nop"])]
+    if k == 8:
+        acc = {8: "al", 16: "ax", 32: "eax"}[sz]
+        off = R.randrange(0, 4000)
+        return [R.choice(["mov %s,[%d]" % (acc, off), "mov [%d],%s" % (off, acc)])]
+    if k == 9:
+        l, d = rm(8)
+        return l + ["set%s %s" % (R.choice(CC), d)]
+    return ["mov bx,%d" % R.randrange(0, 3000), "xlatb"] if bits == 16 else ["mov ebx,%d" % R.randrange(0, 3000), "xlatb"]
+
+
+def i_bits():
+    k = R.randrange(5)
+    sz = R.choice([16, 32])
+    l, d = rm(sz)
+    if k == 0:
+        return l + ["%s %s,%d" % (R.choice(["bt", "bts", "btr", "btc"]), d, R.randrange(0, sz))]
+    if k == 1:
+        return ["%s %s,%s" % (R.choice(["bt", "bts", "btr", "btc"]), R.choice(REGS[sz]), R.choice(REGS[sz]))]
+    if k == 2:
+        r = R.choice(REGS[sz])
+        return ["or %s,%d" % (r, 1 << R.randrange(0, sz - 1)), "%s %s,%s" % (R.choice(["bsf", "bsr"]), R.choice(REGS[sz]), r),
+                "setz cl", "or cl,cl"]  # only the zero flag is defined
+    if k == 3:
+        return ["bswap " + R.choice(R32)]
+    return l + ["%s %s,%s" % (R.choice(["xadd", "cmpxchg"]), d, R.choice(REGS[sz]))]
+
+
+def i_bcd():
+    # the overflow flag (and more for some of them) is undefined afterwards
+    return [R.choice(["daa", "das", "aaa", "aas", "aam", "aad", "aam 7", "aad 3"]), "sbb bp,bp"]
+
+
+def i_stack():
+    k = R.randrange(9)
+    a, b = R.choice(R32), R.choice(R32)
+    if k == 0:
+        return ["push " + a, "pop " + b]
+    if k == 1:
+        return ["push " + a[1:], "pop " + b[1:]]
+    if k == 2:
+        return ["push byte %d" % R.randrange(-128, 127), "pop " + (b[1:] if bits == 16 else b)]
+    if k == 3:
+        return ["push dword %d" % imm(), "pop " + b]
+    if k == 4:
+        l, m, _ = mem()
+        sz = R.choice([16, 32])
+        l2, m2, _ = mem()
+        return l + ["push %s %s" % (PTR[sz], m)] + l2 + ["pop %s %s" % (PTR[sz], m2)]
+    if k == 5:
+        return ["pusha", "popa"] if bits == 16 else ["pushad", "popad"]
+    if k == 6:
+        return ["enter %d,%d" % (R.randrange(0, 32), R.choice([0, 0, 1])), "leave"]
+    if k == 7:
+        return ["push ds", "pop es"]
+    return ["pushf", "popf"] if bits == 16 else ["pushfd", "popfd"]
+
+
+def i_flow():
+    k = R.randrange(9)
+    l = new_label()
+    if k < 3:
+        cc = R.choice(CC)
+        near = "near " if R.random() < 0.5 else ""
+        return ["j%s %s%s" % (cc, near, l)] + R.choice([i_alu, i_mov, i_unary])() + [l + ":"]
+    if k == 3:
+        c = "cx" if bits == 16 else "ecx"
+        return ["mov %s,%d" % (c, R.randrange(1, 9)), l + ":"] + \
+               ["add eax,%d" % imm(), "rol edx,3"] + [R.choice(["loop ", "loope ", "loopne "]) + l]
+    if k == 4:
+        l2 = new_label()
+        body = i_alu() + [R.choice(["ret", "ret 4"])]
+        push = ["push dword 5"]
+        call = push + ["call " + l, "jmp " + l2, l + ":"] + body + [l2 + ":"]
+        return call + (["add esp,4"] if body[-1] == "ret" else [])
+    if k == 5:
+        r = "bx" if bits == 16 else "ebx"
+        return ["mov %s,%s" % (r, l), "jmp " + r, "inc eax", l + ":"]
+    if k == 6:
+        l2 = new_label()
+        r = "si" if bits == 16 else "esi"
+        return ["mov %s,%s" % (r, l), "call " + r, "jmp " + l2, l + ":", "xor edx,%d" % imm(), "ret", l2 + ":"]
+    if k == 7:
+        return ["%s %s" % ("jcxz" if R.random() < 0.5 else "jecxz", l), "inc edx", l + ":"]
+    # self modifying: change the constant of the following instruction
+    return ["mov byte [cs:%s+1],%d" % (l, R.randrange(256)) if bits == 16 else "mov byte [gs:%s+1],%d" % (l, R.randrange(256)),
+            "jmp short " + l, l + ":", "mov al,0"]
+
+
+def i_string():
+    sz = R.choice(["b", "w", "d"])
+    op = R.choice(["movs", "stos", "lods", "cmps", "scas"])
+    r = ["cx", "si", "di"] if bits == 16 else ["ecx", "esi", "edi"]
+    n = R.randrange(0, 40)
+    back = R.random() < 0.4
+    si, di = R.randrange(200, 3000), R.randrange(200, 3000)
+    rep = R.choice(["", "rep "]) if op in ("movs", "stos", "lods") else R.choice(["", "repe ", "repne "])
+    return ["mov %s,%d" % (r[0], n), "mov %s,%d" % (r[1], si), "mov %s,%d" % (r[2], di),
+            "std" if back else "cld", rep + op + sz, "cld"]
+
+
+def i_fpu():
+    lines = ["fninit"]
+    if R.random() < 0.4:
+        cw = 0x37F | (R.randrange(4) << 10)
+        lines += ["mov word [4000],%d" % cw, "fldcw [4000]"]
+    depth = 0
+    for _ in range(R.randrange(3, 9)):
+        if depth < 2 or (depth < 5 and R.random() < 0.3):
+            k = R.randrange(6)
+            o = R.randrange(0, 200)
+            if k < 2:
+                lines += ["mov dword [%d],%d" % (o, imm(R.choice([8, 16, 32]))), "fild dword [%d]" % o]
+            elif k == 2:
+                lines += ["mov word [%d],%d" % (o, imm(16)), "fild word [%d]" % o]
+            elif k == 3:
+                lines += ["fld dword [fconst32%s+%d]" % ("", 4 * R.randrange(8))]
+            elif k == 4:
+                lines += ["fld qword [fconst64+%d]" % (8 * R.randrange(8))]
+            else:
+                lines += [R.choice(["fld1", "fldz", "fldpi", "fldl2e", "fldln2"])]
+            depth += 1
+            continue
+        k = R.randrange(7)
+        if k < 3:
+            lines.append("%s st0,st%d" % (R.choice(["fadd", "fsub", "fsubr", "fmul"]), R.randrange(depth)))
+        elif k == 3:
+            lines.append("%s st%d,st0" % (R.choice(["faddp", "fsubp", "fsubrp", "fmulp"]), R.randrange(1, depth)))
+            depth -= 1
+        elif k == 4:
+            lines.append(R.choice(["fchs", "fabs", "frndint", "fxch st1", "fld st0"]))
+            depth += lines[-1] == "fld st0"
+        elif k == 5:
+            lines += ["fcom st1", "fnstsw ax", "and ax,4500h"]
+        else:
+            lines.append("fadd dword [fconst32+%d]" % (4 * R.randrange(8)))
+    o = R.randrange(2, 400) * 8
+    while depth:
+        lines.append(R.choice(["fstp dword [%d]", "fstp qword [%d]", "fistp dword [%d]", "fistp word [%d]"]) % o)
+        o += 8
+        depth -= 1
+    return lines
+
+
+SETS = {
+    "int": [i_alu] * 6 + [i_unary] * 2 + [i_shift] * 4 + [i_dshift] + [i_mul] * 2 + [i_div] + [i_mov] * 6 + [i_bits] * 2 + [i_bcd],
+    "string": [i_string] * 4 + [i_mov, i_alu],
+    "flow": [i_flow] * 5 + [i_stack] * 3 + [i_alu, i_mov],
+    "fpu": [i_fpu] * 3 + [i_alu],
+}
+SETS["mix"] = SETS["int"] + SETS["string"] + SETS["flow"] + SETS["fpu"]
+
+p = print
+p("; seed %d, %d bit, %s" % (seed, bits, kind))
+p("""cpu 586
+org 100h
+bits 16
+start:
+  mov ax,cs
+  add ax,1000h
+  mov [cs:dataseg],ax
+  mov ds,ax
+  mov es,ax
+  mov fs,ax
+  ; fill the data area with a pattern
+  xor di,di
+  mov eax,12345678h
+fill:
+  mov [di],eax
+  imul eax,eax,1103515245
+  add eax,12345
+  add di,4
+  cmp di,1000h
+  jne fill
+  mov si,constants
+  mov di,1000h
+  mov cx,96
+  cld
+  cs rep movsb
+  mov word [cs:outptr],2000h
+""")
+p("fconst32 equ 1000h\nfconst64 equ 1020h")
+if bits == 16:
+    p("  call tests\n  call tests\n  jmp finish\ntests:")
+else:
+    p("""  cli
+  xor eax,eax
+  mov ax,cs
+  mov [cs:realcs],ax
+  mov [cs:back+3],ax
+  shl eax,4
+  mov ebx,eax
+  %macro setbase 1
+  mov [cs:%1+2],ax
+  push eax
+  shr eax,16
+  mov [cs:%1+4],al
+  pop eax
+  %endmacro
+  setbase d_code32
+  setbase d_code16
+  setbase d_self
+  setbase d_stack
+  add eax,10000h
+  setbase d_data
+  lea eax,[ebx+gdt]
+  mov [cs:gdtr+2],eax
+  o32 lgdt [cs:gdtr]
+  mov [cs:savesp],sp
+  mov eax,cr0
+  or al,1
+  mov cr0,eax
+  jmp 08h:pm
+bits 32
+pm:
+  mov ax,10h
+  mov ds,ax
+  mov es,ax
+  mov fs,ax
+  mov ax,20h
+  mov gs,ax
+  mov ax,28h
+  mov ss,ax
+  movzx esp,sp
+  call tests
+  call tests
+  jmp 18h:pm16
+bits 16
+pm16:
+  mov ax,30h
+  mov ds,ax
+  mov es,ax
+  mov fs,ax
+  mov gs,ax
+  mov ss,ax
+  mov eax,cr0
+  and al,0FEh
+  mov cr0,eax
+back:
+  jmp 0:real
+real:
+  mov ax,cs
+  mov ss,ax
+  mov sp,[cs:savesp]
+  sti
+  jmp finish
+bits 32
+tests:""")
+for b in range(BLOCKS):
+    p("; block %d" % b)
+    for r in R32:
+        p("  mov %s,%d" % (r, imm()))
+    p("  push %s %d" % ("word" if bits == 16 else "dword", R.getrandbits(12) & 0x8D5 | 2))
+    p("  popf" if bits == 16 else "  popfd")
+    for _ in range(R.randrange(1, 5)):
+        for line in R.choice(SETS[kind])():
+            p("  " + line)
+    p("  call save")
+p("  ret")
+s = "cs" if bits == 16 else "gs"
+a = "bx" if bits == 16 else "ebx"
+p("""save:
+  pushfd
+  pushad
+  mov ebp,esp
+  xor ebx,ebx
+  mov bx,[%s:outptr]""" % s)
+for i in range(9):
+    # esp (offset 12) is left out: it holds the stack pointer of pushad
+    p("  mov eax,[ss:ebp+%d]" % (i * 4))
+    if i == 8:
+        p("  and eax,0CD5h")
+    p("  mov [fs:%s+%d],eax" % (a, i * 4))
+p("""  add bx,36
+  mov [%s:outptr],bx
+  popad
+  popfd
+  ret""" % s)
+p("""bits 16
+finish:
+  push cs
+  pop ds
+  mov ah,3Ch
+  xor cx,cx
+  mov dx,filename
+  int 21h
+  mov bx,ax
+  mov cx,[outptr]
+  mov ds,[dataseg]
+  xor dx,dx
+  mov ah,40h
+  int 21h
+  mov ah,3Eh
+  int 21h
+  mov ax,4C00h
+  int 21h
+filename db "%s.OUT",0
+dataseg dw 0
+outptr dw 0
+realcs dw 0
+savesp dw 0
+align 4
+constants:
+  dd 1.0,-2.5,3.25,1000.0,0.1,-0.001,65536.5,7.0
+  dq 1.5,-0.25,123456.789,3.0,-1e10,0.333333,2.0,-7.75""" % name)
+if bits == 32:
+    p("""align 8
+gdt:
+  dq 0
+d_code32: dw 0FFFFh,0
+  db 0,9Ah,0CFh,0
+d_data: dw 0FFFFh,0
+  db 0,92h,0CFh,0
+d_code16: dw 0FFFFh,0
+  db 0,9Ah,0,0
+d_self: dw 0FFFFh,0
+  db 0,92h,0CFh,0
+d_stack: dw 0FFFFh,0
+  db 0,92h,0CFh,0
+d_real: dw 0FFFFh,0
+  db 0,92h,0,0
+gdtr: dw 55
+  dd 0""")

@@ -1,0 +1,31 @@
+{
+  "updated": "2026-12-24",
+  "note": "The recompiler works in the PS3 program under RPCS3 and gives the same results as the interpreter. Not tried on a console yet.",
+  "stages": [
+    {
+      "name": "64-bit PowerPC recompiler, tested against the interpreter",
+      "weight": 35,
+      "done": 95.0
+    },
+    {
+      "name": "PS3 application (video, sound, input, file list)",
+      "weight": 25,
+      "done": 75.0
+    },
+    {
+      "name": "Package build and checks",
+      "weight": 5,
+      "done": 100
+    },
+    {
+      "name": "Recompiler runs on a real console",
+      "weight": 20,
+      "done": 0
+    },
+    {
+      "name": "Speed work after console measurements",
+      "weight": 15,
+      "done": 0
+    }
+  ]
+}

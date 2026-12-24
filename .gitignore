@@ -1,0 +1,17 @@
+# local work: test distro, emulator copy, scratch scripts
+local_only/
+build/
+__pycache__/
+*.pyc
+*.log
+*.elf
+*.self
+*.pkg
+*.bin
+*.BIN
+*.zip
+# DOS programs and disc images
+*.iso
+*.cue
+*.img
+*.OUT

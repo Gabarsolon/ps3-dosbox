@@ -1,0 +1,88 @@
+# ps3-dosbox
+
+DOSBox for the PlayStation 3 with a **recompiler** (dynamic core) for the console's PowerPC CPU.
+
+The older PS3 port, DoPsBox (2011), has only the interpreter and gets slow above about 10000 cycles. A recompiler translates DOS code to PowerPC code once and then runs it directly.
+
+**Status: first build, not tested on a console yet.** It needs a console with CFW or HEN. If the console refuses to run generated code, the app says so in the file list and uses the interpreter.
+
+<!-- progress:start -->
+## Progress
+
+![Project progress 57%](docs/progress.svg)
+
+**Overall: about 57%** (effort-weighted estimate; the real risk is not evenly spread).
+
+| Stage | Weight | Done |
+|---|---:|---|
+| 64-bit PowerPC recompiler, tested against the interpreter | 35% | `██████████` 95.0% |
+| PS3 application (video, sound, input, file list) | 25% | `████████░░` 75.0% |
+| Package build and checks | 5% | `██████████` 100% |
+| Recompiler runs on a real console | 20% | `░░░░░░░░░░` 0% |
+| Speed work after console measurements | 15% | `░░░░░░░░░░` 0% |
+
+_Last update: 2026-12-24. The recompiler works in the PS3 program under RPCS3 and gives the same results as the interpreter. Not tried on a console yet._
+<!-- progress:end -->
+
+## What is tested
+
+| What | Result | Label |
+|---|---|---|
+| Recompiler against interpreter, 512 random programs (16-bit, 32-bit protected mode, strings, jumps, self-modifying code, FPU) on emulated big-endian PowerPC64 | no differences | PROVEN (PC, qemu) |
+| The PS3 program itself, 32 of these programs on the recompiler | same results | PROVEN (RPCS3, with a writable text segment) |
+| File list, picture scaling, DOS prompt, a program that writes a file | works | PROVEN (RPCS3) |
+| Speed against the interpreter | about 4 times on qemu, 2.5 times on RPCS3 | PROVEN (PC); the PS3 can be different |
+| Generated code on a real console | not tried; other PS3 homebrew does it the same way | UNKNOWN for this app |
+| Sound, controller, keyboard and mouse | written, not checked by a person | UNKNOWN |
+| Games, and speed on a real console | not tried | UNKNOWN |
+
+## Install
+
+1. Install `PS3-DOSBox.pkg` with the Package Manager, from the idle XMB.
+2. Copy DOS games to `/dev_hdd0/dosbox/` on the console, or to a folder named `dosbox` on a USB stick. One folder per game.
+3. Start **PS3 DOSBox**, open a folder and choose the game's `.exe`, `.com` or `.bat`. `.conf`, `.iso`, `.cue` and `.img` files work too.
+
+Start opens a DOS prompt with the current folder as drive C.
+
+## Controls
+
+File list: Cross opens, Circle goes back, L1/R1 page, Square changes the CPU core, Triangle the cycles, Select the sound card.
+
+| In DOS | Mouse and keys mode | Joystick mode |
+|---|---|---|
+| Left stick | mouse | joystick |
+| D-pad | arrow keys | joystick |
+| Cross / Circle | left / right mouse button | buttons 1 / 2 |
+| Square / Triangle | Space / Enter | buttons 3 / 4 |
+| L1 / R1 / L2 / R2 | Ctrl / Alt / Shift / Y | |
+| Start | Esc | Esc |
+| Select | on-screen keyboard | on-screen keyboard |
+
+R3 changes the mode, L3 shows the speed, L3+R3 together go back to the file list. A USB keyboard and mouse work as well.
+
+## CPU core and cycles
+
+- **dynamic**: always the recompiler. **auto**: recompiler for protected-mode games only. **normal**: interpreter.
+- Cycles **auto** runs real-mode games at 3000 cycles and protected-mode games as fast as possible. Raise the number for slow games, lower it for games that run too fast.
+
+To compare the cores on your console, start `BENCH.COM` (in the app's own `dos` folder) with cycles **max**, once with core dynamic and once with normal.
+
+## If something goes wrong
+
+The log is `/dev_hdd0/dosbox/ps3-dosbox.log`. If the app closes right after starting, start it again: it then skips the recompiler. Delete `/dev_hdd0/dosbox/jit-probe-running` to try the recompiler again.
+
+## Layout
+
+- `core/`: DOSBox (libretro `dosbox-svn`, see [docs/SOURCES.md](docs/SOURCES.md)) with the changes for the PS3
+- `core/src/cpu/core_dynrec/risc_ppc64be.h`: the recompiler backend
+- `app/`: the PS3 application around the core
+- `tests/`: the comparison of recompiler and interpreter
+- `tools/`: package build and checks
+- `docs/`: how it works, sources, plan
+- `deliverables/`: checksums and contents of the last package
+
+Building and testing: [docs/BUILDING.md](docs/BUILDING.md). How the recompiler works: [docs/RECOMPILER.md](docs/RECOMPILER.md).
+
+## License
+
+GPL-2.0-or-later, like DOSBox. This project is not connected with the DOSBox team or Sony.
