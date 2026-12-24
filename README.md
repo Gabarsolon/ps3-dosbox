@@ -35,7 +35,7 @@ _Last update: 2026-12-24. 0.2.0 runs on a real console: a 3D rally race keeps fu
 | Same game on the console, fixed 20000 cycles, version 0.1.1 against a 0.2.0 build without SPE drawing and flag skipping | race 139 % to 249 % speed, menus 100 % to 183 % | PROVEN (console) |
 | The same race on the console at fixed 50000 cycles, before and after SPE drawing and flag skipping | 128 % to 165 % speed | PROVEN (console) |
 | 0.2.0 with automatic cycles on the console | race 100 % speed at about 74000 cycles, menus 92 to 96 %, returns to the XMB | PROVEN (console) |
-| New pictures per second in the race, car at the start line, at the CPU speed of 0.1.1 and 0.2.0 | about 5 and 13 | PROVEN (qemu), INFERRED for the console |
+| New pictures per second while driving, by cycles per ms: 75000 / 100000 / 115000 / 160000 | about 20 / 29 / 34 / 49 | PROVEN (PC), INFERRED for the console |
 | Sound, keyboard and mouse | not checked by a person | UNKNOWN |
 
 ## Install
