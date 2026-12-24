@@ -1,6 +1,7 @@
 // Minimal libretro frontend for the tests: runs one DOS program without video
 // or sound output and stops when the program ends.
 //   runner <core: normal|simple|dynamic> <program> [max frames] [cycles]
+//   runner script <file> [core] [folder for pictures]    see app/source/script.h
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -8,11 +9,17 @@
 #include <ctime>
 #include <malloc.h>
 #include "libretro.h"
+#include <unistd.h>
+#include "../../app/source/script.h"
 
 static const char* core_name = "normal";
 static const char* cycles = "20000";
 static bool finished = false;
 static bool verbose = false;
+static Script script;
+static bool scripted = false;
+static retro_keyboard_event_t key_callback;
+static int script_frame;
 
 static void log_message(enum retro_log_level level, const char* fmt, ...) {
 	if (!verbose && level < RETRO_LOG_ERROR) return;
@@ -22,13 +29,28 @@ static void log_message(enum retro_log_level level, const char* fmt, ...) {
 	va_end(ap);
 }
 
+// Test runs always see the same date: some games seed their random numbers with it.
+extern "C" time_t __real_time(time_t* t);
+extern "C" time_t __wrap_time(time_t* t) {
+	const time_t now = scripted ? 850000000 + script_frame / 60 : __real_time(NULL);
+	if (t) *t = now;
+	return now;
+}
+extern "C" int __real_gettimeofday(struct timeval* tv, void* zone);
+extern "C" int __wrap_gettimeofday(struct timeval* tv, void* zone) {
+	if (!(scripted)) return __real_gettimeofday(tv, zone);
+	tv->tv_sec = 850000000 + script_frame / 60;
+	tv->tv_usec = script_frame % 60 * 16666;
+	return 0;
+}
+
 static bool environment(unsigned cmd, void* data) {
 	switch (cmd) {
 	case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
 		((retro_log_callback*)data)->log = log_message;
 		return true;
 	case RETRO_ENVIRONMENT_GET_VARIABLE: {
-		static const char* const vars[][2] = {
+		const char* const vars[][2] = {
 			{"dosbox_svn_use_options", "true"},
 			{"dosbox_svn_adv_options", "false"},
 			{"dosbox_svn_exit_on_program_end", "true"},
@@ -40,7 +62,7 @@ static bool environment(unsigned cmd, void* data) {
 			{"dosbox_svn_cpu_cycles_fine", "0"},
 			{"dosbox_svn_memory_size", "16"},
 			{"dosbox_svn_machine_type", "svga_s3"},
-			{"dosbox_svn_sblaster_type", "none"},
+			{"dosbox_svn_sblaster_type", scripted ? script.sound : "none"},
 			{"dosbox_svn_gus", "false"},
 			{"dosbox_svn_virtual_keyboard", "false"},
 		};
@@ -54,6 +76,9 @@ static bool environment(unsigned cmd, void* data) {
 	case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
 	case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
 		*(const char**)data = "/tmp";
+		return true;
+	case RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK:
+		key_callback = ((retro_keyboard_callback*)data)->callback;
 		return true;
 	case RETRO_ENVIRONMENT_SHUTDOWN:
 		finished = true;
@@ -91,14 +116,78 @@ static void save_picture(const char* path) {
 	fclose(f);
 }
 
+#if defined(__powerpc64__)
+#include <signal.h>
+#include <ucontext.h>
+static void crash(int number, siginfo_t* info, void* context) {
+	const unsigned long* regs = (const unsigned long*)((ucontext_t*)context)->uc_mcontext.gp_regs;
+	fprintf(stderr, "signal %d, address %lx, code at %lx, ctr %lx, lr %lx\n", number, (long)info->si_addr, regs[32], regs[35], regs[36]);
+	for (int i = 0; i < 32; i++) fprintf(stderr, "r%d=%lx%c", i, regs[i], i % 8 == 7 ? '\n' : ' ');
+	const unsigned int* code = (const unsigned int*)(regs[32] & ~3ul);
+	for (int i = -24; i < 8; i++) fprintf(stderr, "%08x%c", code[i], (i + 24) % 8 == 7 ? '\n' : ' ');
+	_exit(1);
+}
+
+// PROFILE=file: samples of the program counter between the marks "race" and
+// "raceend"
+#include <sys/time.h>
+static uint32_t samples[200000];
+static volatile unsigned sample_count;
+static void sample(int, siginfo_t*, void* context) {
+	if (sample_count < 200000) samples[sample_count++] = ((ucontext_t*)context)->uc_mcontext.gp_regs[32];
+}
+static void profile(bool on) {
+	struct sigaction action = {};
+	action.sa_sigaction = sample;
+	action.sa_flags = SA_SIGINFO | SA_RESTART;
+	sigaction(SIGPROF, &action, NULL);
+	struct itimerval timer = {};
+	timer.it_interval.tv_usec = timer.it_value.tv_usec = on ? 1000 : 0;
+	setitimer(ITIMER_PROF, &timer, NULL);
+	if (on) return;
+	FILE* f = fopen(getenv("PROFILE"), "w");
+	for (unsigned i = 0; f && i < sample_count; i++) fprintf(f, "%x\n", samples[i]);
+	if (f) fclose(f);
+	// the generated code, for looking at the hot places
+	if (getenv("PROFILE_CODE") && (f = fopen(getenv("PROFILE_CODE"), "wb"))) {
+		fwrite((const void*)0xF400000, 1, 8 << 20, f);
+		fclose(f);
+	}
+}
+#else
+static void profile(bool) {}
+#endif
+
 int main(int argc, char** argv) {
 	if (argc < 3) return 2;
 	core_name = argv[1];
 	int max_frames = argc > 3 ? atoi(argv[3]) : 6000;
 	if (argc > 4) cycles = argv[4];
+	const char* program = argv[2];
+	const char* folder = "/tmp";
+	if (!strcmp(core_name, "script")) {
+		if (!script.load(argv[2])) return 2;
+		scripted = true;
+		core_name = argc > 3 ? argv[3] : script.core;
+		if (argc > 4) folder = argv[4];
+		cycles = script.cycles;
+		max_frames = script.frames;
+		program = script.program;
+		if (getenv("PROGRAM")) program = getenv("PROGRAM");
+	}
 	verbose = getenv("VERBOSE") != NULL;
 	// the recompiler needs host memory below 2 GB: keep malloc on the heap
 	mallopt(M_MMAP_THRESHOLD, 1 << 30);
+
+	setvbuf(stdout, NULL, _IOLBF, 0);
+#if defined(__powerpc64__)
+	struct sigaction action = {};
+	action.sa_sigaction = crash;
+	action.sa_flags = SA_SIGINFO;
+	sigaction(SIGSEGV, &action, NULL);
+	sigaction(SIGILL, &action, NULL);
+	sigaction(SIGBUS, &action, NULL);
+#endif
 
 	retro_set_environment(environment);
 	retro_set_video_refresh(video);
@@ -107,11 +196,30 @@ int main(int argc, char** argv) {
 	retro_set_input_poll(input_poll);
 	retro_set_input_state(input_state);
 	retro_init();
-	retro_game_info game = {argv[2], NULL, 0, NULL};
+	retro_game_info game = {program, NULL, 0, NULL};
 	if (!retro_load_game(&game)) return 3;
+	retro_set_controller_port_device(0, RETRO_DEVICE_KEYBOARD);	// this registers the key callback
 	clock_t start = clock();
 	int frames = 0;
-	while (!finished && frames < max_frames) { retro_run(); frames++; }
+	while (!finished && frames < max_frames) {
+		script_frame = frames;
+		if (scripted) script.keys(frames, [](bool down, int key) { if (key_callback) key_callback(down, key, 0, 0); });
+		const char* mark = scripted ? script.mark(frames) : NULL;
+		if (mark && getenv("PROFILE")) profile(!strcmp(mark, "race"));
+		if (mark) fprintf(stderr, "frame %d %s: %.2f s, hash %08x\n", frames, mark, double(clock() - start) / CLOCKS_PER_SEC,
+			last_frame ? Script::picture_hash((const uint32_t*)last_frame, last_w, last_h, last_pitch) : 0);
+		retro_run();
+		if (scripted && last_frame) {
+			script.add_picture((const uint32_t*)last_frame, last_w, last_h, last_pitch);
+			if (frames % 100 == 99) printf("%d %08x\n", frames, script.hash);
+			if (script.picture(frames)) {
+				char file[600];
+				snprintf(file, sizeof(file), "%s/%05d.ppm", folder, frames);
+				save_picture(file);
+			}
+		}
+		frames++;
+	}
 	double seconds = double(clock() - start) / CLOCKS_PER_SEC;
 	if (getenv("PICTURE")) save_picture(getenv("PICTURE"));
 	fprintf(stderr, "core=%s frames=%d seconds=%.2f %s\n", core_name, frames, seconds,

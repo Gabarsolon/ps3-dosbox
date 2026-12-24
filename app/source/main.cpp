@@ -1,9 +1,12 @@
 // PS3 DOSBox: a small libretro frontend around the DOSBox core.
 #include "app.h"
+#include "script.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <sys/time.h>
 #include <unistd.h>
 #include <sys/process.h>
 #include <sys/systime.h>
@@ -30,6 +33,10 @@ static unsigned frame_width, frame_height;
 static size_t frame_pitch;
 static Mouse mouse;
 static Pad pad[2];
+static Script script;			// see run_script()
+static bool scripted;
+static int script_frame;
+static uint64_t video_time;
 
 static void system_event(u64 event, u64, void*) {
 	if (event == SYSUTIL_EXIT_GAME) quit = true;
@@ -49,6 +56,21 @@ static void core_log(enum retro_log_level, const char* fmt, ...) {
 	log_line("%s", line);
 }
 
+// Test runs always see the same date: some games seed their random numbers with it.
+extern "C" time_t __real_time(time_t* t);
+extern "C" time_t __wrap_time(time_t* t) {
+	const time_t now = scripted ? 850000000 + script_frame / 60 : __real_time(NULL);
+	if (t) *t = now;
+	return now;
+}
+extern "C" int __real_gettimeofday(struct timeval* tv, void* zone);
+extern "C" int __wrap_gettimeofday(struct timeval* tv, void* zone) {
+	if (!(scripted && script.cycles[0] <= '9')) return __real_gettimeofday(tv, zone);
+	tv->tv_sec = 850000000 + script_frame / 60;
+	tv->tv_usec = script_frame % 60 * 16666;
+	return 0;
+}
+
 static const char* option(const char* key) {
 	static const char* const fixed[][2] = {
 		{"use_options", "true"}, {"adv_options", "false"}, {"exit_on_program_end", "true"},
@@ -59,9 +81,15 @@ static const char* option(const char* key) {
 		{"emulated_mouse", "false"}, {"save_overlay", "false"},
 	};
 	const char* cycles = cycle_names[settings.cycles];
+	if (scripted) cycles = script.cycles;
 	const bool number = cycles[0] >= '0' && cycles[0] <= '9';
 	if (strncmp(key, "dosbox_svn_", 11)) return NULL;
 	key += 11;
+	if (scripted) {
+		if (!strcmp(key, "cpu_core") && jit_ok) return script.core;
+		if (!strcmp(key, "sblaster_type")) return script.sound;
+		if (!strcmp(key, "core_timing") && number) return "external";
+	}
 	if (!strcmp(key, "cpu_core")) return jit_ok ? core_names[settings.core] : "normal";
 	if (!strcmp(key, "cpu_cycles_mode")) return number ? "fixed" : cycles;
 	if (!strcmp(key, "cpu_cycles")) return number ? cycles : "3000";
@@ -105,7 +133,41 @@ static bool environment(unsigned command, void* data) {
 static void video_refresh(const void* data, unsigned width, unsigned height, size_t pitch) {
 	if (data) { frame = (const uint32_t*)data; frame_width = width; frame_height = height; frame_pitch = pitch; }
 	const char* text = sysGetSystemTime() < message_until ? message : show_status ? status : NULL;
+	const uint64_t start = sysGetSystemTime();
 	if (data || text) video_present(frame, frame_width, frame_height, frame_pitch, aspect, text, false);
+	video_time += sysGetSystemTime() - start;
+}
+
+// Pictures with a palette go to an SPE, unless something is drawn over them.
+extern bool (*ps3_draw_wanted)(void);
+extern bool (*ps3_draw)(const uint8_t* const* lines, unsigned width, unsigned height, bool twice, const uint32_t* palette);
+static bool spe_drawing;
+static struct { const uint8_t* lines[768]; unsigned width, height; const uint32_t* palette; } drawn;
+static bool draw_wanted(void) {
+	drawn.height = 0;
+	return spe_drawing && !show_status && !VKBD_Visible() && sysGetSystemTime() >= message_until;
+}
+static bool draw_picture(const uint8_t* const* lines, unsigned width, unsigned height, bool twice, const uint32_t* palette) {
+	const uint64_t start = sysGetSystemTime();
+	const bool ok = video_draw_indexed(lines, width, height, twice, palette, aspect);
+	video_time += sysGetSystemTime() - start;
+	if (!ok) spe_drawing = false;
+	if (scripted) {
+		memcpy(drawn.lines, lines, height * sizeof(*lines));
+		drawn.width = width;
+		drawn.height = height;
+		drawn.palette = palette;
+	}
+	return ok;
+}
+
+// hash of the last picture, for comparing two test runs
+static uint32_t picture_hash(void) {
+	static uint32_t copy[1024 * 768];
+	if (!drawn.height) return frame ? Script::picture_hash(frame, frame_width, frame_height, frame_pitch) : 0;
+	for (unsigned y = 0; y < drawn.height; y++)
+		for (unsigned x = 0; x < drawn.width; x++) copy[y * drawn.width + x] = drawn.palette[drawn.lines[y][x]];
+	return Script::picture_hash(copy, drawn.width, drawn.height, drawn.width * 4);
 }
 
 static void audio_sample(int16_t, int16_t) {}
@@ -121,6 +183,7 @@ static void show_message(const char* text) {
 }
 
 static void poll_input(void) {
+	if (scripted) return;
 	static unsigned old;
 	static unsigned sent;		// buttons whose key is held down
 	static const struct { unsigned button, key; } keys[] = {
@@ -198,14 +261,57 @@ static int16_t input_state(unsigned port, unsigned device, unsigned index, unsig
 	return id < 16 && (held & map[id]) ? 1 : 0;
 }
 
+// Runs a test script (/dev_hdd0/dosbox/test.txt, see script.h) as fast as
+// possible and logs the time between its marks. With a fixed cycle number a
+// run is repeatable: each frame is 1/60 s of DOS time.
+extern unsigned long long ps3_time_cpu, ps3_time_draw, ps3_time_mix;
+static void run_script(void) {
+	const double ticks = sysGetTimebaseFrequency() / 1e6;
+	uint64_t start = sysGetSystemTime(), slowest = 0;
+	uint64_t cpu0 = 0, draw0 = 0, mix0 = 0;
+	double cycles = 0;
+	int first = 0;
+	for (int n = 0; n <= script.frames && app_running() && !finished; n++) {
+		const char* mark = n == script.frames ? "end" : script.mark(n);
+		if (mark && n) {
+			const uint64_t now = sysGetSystemTime();
+			const double all = now - start;
+			log_line("test %s: frames %d-%d, %.2f s, %.1f%% speed, slowest frame %.1f ms, cpu %.1f%%, picture %.1f%%, "
+				"drawing %.1f%%, mixing %.1f%%, %.0f cycles/ms, hash %08x", mark, first, n, all / 1e6, (n - first) / 60. / all * 1e8, slowest / 1000.,
+				(ps3_time_cpu - cpu0) / ticks / all * 100, video_time / all * 100, (ps3_time_draw - draw0) / ticks / all * 100,
+				(ps3_time_mix - mix0) / ticks / all * 100, cycles / (n - first),
+				picture_hash());
+			first = n;
+			start = sysGetSystemTime();
+			slowest = video_time = 0;
+			cpu0 = ps3_time_cpu; draw0 = ps3_time_draw; mix0 = ps3_time_mix;
+			cycles = 0;
+		}
+		if (n == script.frames) break;
+		script_frame = n;
+		script.keys(n, [](bool down, int key) { send_key(down, key); });
+		const uint64_t before = sysGetSystemTime();
+		retro_run();
+		const uint64_t time = sysGetSystemTime() - before;
+		if (time > slowest) slowest = time;
+		cycles += CPU_CycleMax;
+		if (n == 0) retro_set_controller_port_device(0, RETRO_DEVICE_KEYBOARD);
+	}
+	log_line("test done");
+}
+
 static void run_emulator(const char* path) {
-	log_line("start: %s, core %s, cycles %s", path, option("dosbox_svn_cpu_core"), cycle_names[settings.cycles]);
+	log_line("start: %s, core %s, cycles %s", path, option("dosbox_svn_cpu_core"),
+		scripted ? script.cycles : cycle_names[settings.cycles]);
 	retro_set_environment(environment);
 	retro_set_video_refresh(video_refresh);
 	retro_set_audio_sample(audio_sample);
 	retro_set_audio_sample_batch(audio_batch);
 	retro_set_input_poll(poll_input);
 	retro_set_input_state(input_state);
+	spe_drawing = video_draw_init();
+	ps3_draw = draw_picture;
+	ps3_draw_wanted = draw_wanted;
 	retro_init();
 	retro_game_info game = {path, NULL, 0, NULL};
 	if (!retro_load_game(&game)) { log_line("the core did not start"); return; }
@@ -213,6 +319,8 @@ static void run_emulator(const char* path) {
 	retro_get_system_av_info(&av);
 	aspect = av.geometry.aspect_ratio;
 	audio_open(av.timing.sample_rate);
+
+	if (scripted) { run_script(); audio_close(); return; }
 
 	uint64_t since = sysGetSystemTime();
 	unsigned frames = 0, seconds = 0;
@@ -293,8 +401,15 @@ int main(void) {
 	log_line("autotest done");
 	quit = true;
 #else
-	if (pick_program(path, sizeof(path), notice)) run_emulator(path);
+	// a test script runs once
+	scripted = script.load(DATA_DIR "/test.txt");
+	if (scripted) {
+		remove(DATA_DIR "/test.txt");
+		run_emulator(script.program);
+		quit = true;
+	} else if (pick_program(path, sizeof(path), notice)) run_emulator(path);
 #endif
+	video_close();
 	if (!quit) {
 		// The core cannot be started twice in one process: start again.
 		static const char self[] = "/dev_hdd0/game/PS3DOSBOX/USRDIR/EBOOT.BIN";

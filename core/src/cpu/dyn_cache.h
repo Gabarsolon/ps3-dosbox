@@ -38,6 +38,16 @@ class CodePageHandlerDynRec;	// forward
 // basic cache block representation
 class CacheBlockDynRec {
 public:
+#if defined(C_TARGETCPU) && (C_TARGETCPU == PPC64BE)
+	// the jump instructions to the linked blocks (0 if there is none)
+	Bit32u * link_pos[2];
+	// where they go while there is no link
+	const Bit8u * link_stub[2];
+	// make the jump of link index go to target (0: no link)
+	void PatchLink(Bitu index,const Bit8u * target);
+#else
+	void PatchLink(Bitu,const Bit8u *) { }
+#endif
 	void Clear(void);
 	// link this cache block to another block, index specifies the code
 	// path (always zero for unconditional links, 0/1 for conditional ones
@@ -46,6 +56,7 @@ public:
 		link[index].to=toblock;
 		link[index].next=toblock->link[index].from;	// set target block
 		toblock->link[index].from=this;				// remember who links me
+		PatchLink(index,toblock->cache.start);
 	}
 	struct {
 		Bit16u start,end;		// where in the page is the original code
@@ -73,7 +84,7 @@ public:
 	CacheBlockDynRec * crossblock;
 };
 
-static struct {
+DYN_HOT static struct {
 	struct {
 		CacheBlockDynRec * first;		// the first cache block in the list
 		CacheBlockDynRec * active;		// the current cache block
@@ -464,6 +475,7 @@ void CacheBlockDynRec::Clear(void) {
 			// clear the next-link and let the block point to the standard linkcode
 			fromlink->link[ind].next=0;
 			fromlink->link[ind].to=&link_blocks[ind];
+			fromlink->PatchLink(ind,0);
 
 			fromlink=nextlink;
 		}
@@ -622,6 +634,9 @@ static INLINE void cache_addq(Bit64u val) {
 
 
 static void dyn_return(BlockReturn retcode,bool ret_exception);
+#if defined(C_TARGETCPU) && (C_TARGETCPU == PPC64BE)
+static void gen_store_running_block(void* dest);
+#endif
 static void dyn_run_code(void);
 #if defined(C_TARGETCPU) && (C_TARGETCPU == PPC64BE)
 static Bitu runcode_descriptor[3];
@@ -746,10 +761,16 @@ static void cache_init(bool enable) {
 		cache.pos=&cache_code_link_blocks[0];
 		link_blocks[0].cache.start=cache.pos;
 		// link code that returns with a special return code
+#if defined(C_TARGETCPU) && (C_TARGETCPU == PPC64BE)
+		gen_store_running_block(&cache.block.running);
+#endif
 		dyn_return(BR_Link1,false);
 		cache.pos=&cache_code_link_blocks[32];
 		link_blocks[1].cache.start=cache.pos;
 		// link code that returns with a special return code
+#if defined(C_TARGETCPU) && (C_TARGETCPU == PPC64BE)
+		gen_store_running_block(&cache.block.running);
+#endif
 		dyn_return(BR_Link2,false);
 
 #if defined(C_TARGETCPU) && (C_TARGETCPU == PPC64BE)

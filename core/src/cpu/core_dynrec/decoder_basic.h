@@ -606,6 +606,14 @@ static INLINE const Bit8u* gen_call_function_mm(void * func,Bitu op1,Bitu op2) {
 
 
 
+// return to the core after an instruction with a target that is only known at
+// runtime
+#ifndef DRC_NEXT_BLOCK
+#define dyn_return_indirect() dyn_return(BR_Normal)
+#else
+static void dyn_return_indirect(void);
+#endif
+
 enum save_info_type {db_exception, cycle_check, string_break};
 
 
@@ -644,9 +652,18 @@ static void dyn_run_code(void) {
 	gen_return_function();
 }
 
+#ifdef DRC_INLINE_MEM
+static void dyn_fill_slow_paths(void);
+static bool dyn_inline_read(HostReg reg_addr,HostReg reg_dst,Bitu size);
+static bool dyn_inline_write(HostReg reg_addr,HostReg reg_val,Bitu size);
+#endif
+
 // fill in code at the end of the block that contains rarely-executed code
 // which is executed conditionally (like exceptions)
 static void dyn_fill_blocks(void) {
+#ifdef DRC_INLINE_MEM
+	dyn_fill_slow_paths();
+#endif
 	for (Bitu sct=0; sct<used_save_info_dynrec; sct++) {
 		gen_fill_branch_long(save_info_dynrec[sct].branch_pos);
 		switch (save_info_dynrec[sct].type) {
@@ -764,12 +781,18 @@ bool DRC_CALL_CONV mem_writed_checked_drc(PhysPt address,Bit32u val) {
 
 // read a byte from a given address and store it in reg_dst
 static void dyn_read_byte(HostReg reg_addr,HostReg reg_dst) {
+#ifdef DRC_INLINE_MEM
+	if (dyn_inline_read(reg_addr,reg_dst,1)) return;
+#endif
 	gen_mov_regs(FC_OP1,reg_addr);
 	gen_call_function_raw((void *)&mem_readb_checked_drc);
 	dyn_check_exception(FC_RETOP);
 	gen_mov_byte_to_reg_low(reg_dst,&core_dynrec.readdata);
 }
 static void dyn_read_byte_canuseword(HostReg reg_addr,HostReg reg_dst) {
+#ifdef DRC_INLINE_MEM
+	if (dyn_inline_read(reg_addr,reg_dst,1)) return;
+#endif
 	gen_mov_regs(FC_OP1,reg_addr);
 	gen_call_function_raw((void *)&mem_readb_checked_drc);
 	dyn_check_exception(FC_RETOP);
@@ -778,6 +801,9 @@ static void dyn_read_byte_canuseword(HostReg reg_addr,HostReg reg_dst) {
 
 // write a byte from reg_val into the memory given by the address
 static void dyn_write_byte(HostReg reg_addr,HostReg reg_val) {
+#ifdef DRC_INLINE_MEM
+	if (dyn_inline_write(reg_addr,reg_val,1)) return;
+#endif
 	gen_mov_regs(FC_OP2,reg_val);
 #ifdef DRC_EXTEND_PARAMS
 	gen_extend_byte(false,FC_OP2);
@@ -790,6 +816,9 @@ static void dyn_write_byte(HostReg reg_addr,HostReg reg_val) {
 // read a 32bit (dword=true) or 16bit (dword=false) value
 // from a given address and store it in reg_dst
 static void dyn_read_word(HostReg reg_addr,HostReg reg_dst,bool dword) {
+#ifdef DRC_INLINE_MEM
+	if (dyn_inline_read(reg_addr,reg_dst,dword?4:2)) return;
+#endif
 	gen_mov_regs(FC_OP1,reg_addr);
 	if (dword) gen_call_function_raw((void *)&mem_readd_checked_drc);
 	else gen_call_function_raw((void *)&mem_readw_checked_drc);
@@ -800,6 +829,9 @@ static void dyn_read_word(HostReg reg_addr,HostReg reg_dst,bool dword) {
 // write a 32bit (dword=true) or 16bit (dword=false) value
 // from reg_val into the memory given by the address
 static void dyn_write_word(HostReg reg_addr,HostReg reg_val,bool dword) {
+#ifdef DRC_INLINE_MEM
+	if (dyn_inline_write(reg_addr,reg_val,dword?4:2)) return;
+#endif
 //	if (!dword) gen_extend_word(false,reg_val);
 	gen_mov_regs(FC_OP2,reg_val);
 #ifdef DRC_EXTEND_PARAMS
@@ -1217,6 +1249,9 @@ static void InvalidateFlags(void) {
 // because the current instruction destroys all condition flags and
 // the flags are not required before
 static void InvalidateFlags(void* current_simple_function,Bitu flags_type) {
+#ifdef DRC_NOTE_FLAG_TYPE
+	DRC_NOTE_FLAG_TYPE(flags_type);
+#endif
 #ifdef DRC_FLAGS_INVALIDATION
 	for (Bitu ct=0; ct<mf_functions_num; ct++) {
 		gen_fill_function_ptr(mf_functions[ct].pos,mf_functions[ct].fct_ptr,mf_functions[ct].ftype);
@@ -1232,6 +1267,9 @@ static void InvalidateFlags(void* current_simple_function,Bitu flags_type) {
 // destroys all condition flags and the flags weren't needed in-between
 // this function can be replaced by a simpler one as well
 static void InvalidateFlagsPartially(void* current_simple_function,Bitu flags_type) {
+#ifdef DRC_NOTE_FLAG_TYPE
+	DRC_NOTE_FLAG_TYPE(flags_type);
+#endif
 #ifdef DRC_FLAGS_INVALIDATION
 	mf_functions[mf_functions_num].pos=cache.pos;
 	mf_functions[mf_functions_num].fct_ptr=current_simple_function;

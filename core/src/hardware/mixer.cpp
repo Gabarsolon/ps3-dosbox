@@ -24,6 +24,7 @@
 
 #ifdef __LIBRETRO__
 #include <stdlib.h>
+#include "ps3_time.h"
 #include "libretro_dosbox.h"
 #endif
 #include <string.h>
@@ -527,6 +528,7 @@ static void MIXER_MixData(Bitu needed) {
 }
 
 static void MIXER_Mix(void) {
+	PS3_TIMER(ps3_time_mix);
 	SDL_LockAudio();
 	MIXER_MixData(mixer.needed);
 	mixer.tick_counter += mixer.tick_add;

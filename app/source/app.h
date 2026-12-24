@@ -22,6 +22,11 @@ bool video_init(void);
 // one is still waiting for the screen, unless wait is set
 void video_present(const uint32_t* pixels, unsigned width, unsigned height, size_t pitch, float aspect,
 	const char* status, bool wait);
+// the same for a picture with a palette, drawn by an SPE; false if that is not possible
+bool video_draw_init(void);
+bool video_draw_indexed(const uint8_t* const* lines, unsigned width, unsigned height, bool twice,
+	const uint32_t* palette, float aspect);
+void video_close(void);
 void draw_text(uint32_t* pixels, unsigned width, unsigned height, size_t pitch, int x, int y, const char* text,
 	uint32_t color, uint32_t background);
 

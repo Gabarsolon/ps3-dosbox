@@ -44,11 +44,11 @@ extern void GFX_SetTitle(Bit32s cycles ,int frameskip,bool paused);
 #endif
 #endif
 
-CPU_Regs cpu_regs;
-CPUBlock cpu;
-Segments Segs;
+DYN_HOT CPU_Regs cpu_regs;
+DYN_HOT CPUBlock cpu;
+DYN_HOT Segments Segs;
 
-Bit32s CPU_Cycles = 0;
+DYN_HOT Bit32s CPU_Cycles = 0;
 Bit32s CPU_CycleLeft = 3000;
 Bit32s CPU_CycleMax = 3000;
 Bit32s CPU_OldCycleMax = 3000;

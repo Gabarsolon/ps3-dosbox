@@ -35,6 +35,7 @@
 #include "dos_inc.h"
 #include "setup.h"
 #include "control.h"
+#include "ps3_time.h"
 #include "cross.h"
 #include "programs.h"
 #include "support.h"
@@ -137,11 +138,66 @@ Bit32u ticksScheduled;
 bool ticksLocked;
 void increaseticks();
 
+#if defined(__PPU__)
+/*
+	Automatic cycles for the PS3. The original looks at whole milliseconds and
+	cuts the cycles to a third after any delay of 15 ms (a file access is
+	enough), then takes seconds to come back. Here the time per emulated cycle
+	and the time for everything else are measured, which gives the number of
+	cycles that fits into a millisecond directly.
+*/
+unsigned long long ps3_time_cpu, ps3_time_draw, ps3_time_mix;
+static struct {
+	unsigned long long start, sleep, cpu;	// at the start of the window
+	double cycles;				// emulated in the window
+	int ticks;
+	double cost, other;			// averages: ms per cycle, ms per tick
+} pace;
+
+static void pace_window(void) {
+	pace.start = ps3_time();
+	pace.cpu = ps3_time_cpu;
+	pace.sleep = 0;
+	pace.cycles = 0;
+	pace.ticks = 0;
+	CPU_IODelayRemoved = 0;
+}
+
+static void pace_adjust(void) {
+	if (pace.ticks < 25) return;
+	const double cpu = (double)(ps3_time_cpu - pace.cpu) / PS3_TICKS_PER_MS;
+	double other = (double)(ps3_time() - pace.start - pace.sleep) / PS3_TICKS_PER_MS - cpu;
+	const double executed = pace.cycles - CPU_IODelayRemoved;
+	// long delays (loading a file) say nothing about the next moment
+	other /= pace.ticks;
+	if (other < 0) other = 0;
+	if (other > 0.4) other = 0.4;
+	pace.other += (other - pace.other) * 0.3;
+	// a program that only waits says nothing about the speed
+	if (executed > pace.cycles * 0.1 && cpu > 0) {
+		const double cost = cpu / executed;
+		if (pace.cost == 0) pace.cost = cost;
+		pace.cost += (cost - pace.cost) * 0.4;
+		double target = (0.93 * CPU_CyclePercUsed / 100 - pace.other) / pace.cost;
+		if (target > CPU_CycleMax * 1.3) target = CPU_CycleMax * 1.3 + 100;
+		if (target < CPU_CycleMax * 0.5) target = CPU_CycleMax * 0.5;
+		if (target < CPU_CYCLES_LOWER_LIMIT) target = CPU_CYCLES_LOWER_LIMIT;
+		if (target > 1000000) target = 1000000;
+		if (CPU_CycleLimit > 0 && target > CPU_CycleLimit) target = CPU_CycleLimit;
+		CPU_CycleMax = (Bit32s)target;
+	}
+	pace_window();
+}
+#endif
+
 static Bitu Normal_Loop(void) {
 	Bits ret;
 	while (1) {
 		if (PIC_RunQueue()) {
-			ret = (*cpudecoder)();
+			{
+				PS3_TIMER(ps3_time_cpu);
+				ret = (*cpudecoder)();
+			}
 			if (GCC_UNLIKELY(ret<0)) return 1;
 			if (ret>0) {
 				if (GCC_UNLIKELY(ret >= CB_MAX)) return 0;
@@ -154,6 +210,10 @@ static Bitu Normal_Loop(void) {
 		} else {
 			GFX_Events();
 			if (ticksRemain>0) {
+#if defined(__PPU__)
+				pace.ticks++;
+				pace.cycles += CPU_CycleMax;
+#endif
 				TIMER_AddTick();
 				ticksRemain--;
 			} else {increaseticks();return 0;}
@@ -188,6 +248,9 @@ void increaseticks() { //Make it return ticksRemain and set it in the function a
 	if (ticksNew <= ticksLast) { //lower should not be possible, only equal.
 		ticksAdded = 0;
 
+#if defined(__PPU__)
+		PS3_TIMER(pace.sleep);
+#endif
 		if (!CPU_CycleAutoAdjust || CPU_SkipCycleAutoAdjust || sleep1count < 3) {
 			wrap_delay(1);
 		} else {
@@ -230,6 +293,12 @@ void increaseticks() { //Make it return ticksRemain and set it in the function a
 		ticksRemain = 20;
 	}
 	ticksAdded = ticksRemain;
+
+#if defined(__PPU__)
+	if (CPU_CycleAutoAdjust && !CPU_SkipCycleAutoAdjust) pace_adjust();
+	else pace_window();
+	return;
+#endif
 
 	// Is the system in auto cycle mode guessing ? If not just exit. (It can be temporary disabled)
 	if (!CPU_CycleAutoAdjust || CPU_SkipCycleAutoAdjust) return;

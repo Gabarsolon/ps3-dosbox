@@ -52,7 +52,7 @@
 #include "lazyflags.h"
 #include "pic.h"
 
-#define CACHE_MAXSIZE	(4096*2)
+#define CACHE_MAXSIZE	(4096*4)
 #define CACHE_TOTAL		(1024*1024*8)
 #define CACHE_PAGES		(512)
 #define CACHE_BLOCKS	(128*1024)
@@ -138,7 +138,7 @@ static void IllegalOptionDynrec(const char* msg) {
 	E_Exit("DynrecCore: illegal option in %s",msg);
 }
 
-static struct {
+DYN_HOT static struct {
 	BlockReturn (*runcode)(const Bit8u*);		// points to code that can start a block
 	Bit32u callback;			// the occurred callback (stored as 32bit by the generated code)
 	Bitu readdata;				// spare space used when reading from memory
@@ -177,6 +177,9 @@ static struct {
 #endif
 
 #include "core_dynrec/decoder.h"
+#if C_TARGETCPU == PPC64BE
+#include "core_dynrec/ppc64be_inline.h"
+#endif
 
 CacheBlockDynRec * LinkBlocks(BlockReturn ret) {
 	CacheBlockDynRec * block=NULL;

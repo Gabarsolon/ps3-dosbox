@@ -19,6 +19,7 @@
 
 #include <string.h>
 #include <math.h>
+#include "ps3_time.h"
 #include "dosbox.h"
 #include "video.h"
 #include "render.h"
@@ -711,6 +712,7 @@ static void VGA_DrawEGASingleLine(Bitu /*blah*/) {
 }
 
 static void VGA_DrawPart(Bitu lines) {
+	PS3_TIMER(ps3_time_draw);
 	while (lines--) {
 		Bit8u * data=VGA_DrawLine( vga.draw.address, vga.draw.address_line );
 		RENDER_DrawLine(data);

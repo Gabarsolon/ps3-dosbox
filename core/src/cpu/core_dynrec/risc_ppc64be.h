@@ -52,6 +52,14 @@
 // use FC_SEGS_ADDR to hold the address of "Segs" and to access it using FC_SEGS_ADDR
 #define DRC_USE_SEGS_ADDR
 
+// memory and stack accesses without a function call
+#define DRC_INLINE_MEM
+#define DRC_INLINE_STACK
+// find the next block without leaving the generated code
+#define DRC_NEXT_BLOCK
+// jumps and setcc compare the operands of the last instruction directly
+#define DRC_FUSED_FLAGS
+
 // immediates in guest memory are little endian, the host is not
 #define DRC_GUEST_IMM_SWAPPED
 // the callee relies on properly extended small parameters
@@ -71,8 +79,11 @@ typedef Bit8u HostReg;
 #define HOST_R8  8
 #define HOST_R9  9
 #define HOST_R10 10
+// r14-r23 mirror emulated registers, see mir_find()
+#define HOST_R24 24 // first operand or result of the last flag instruction
+#define HOST_R25 25 // second operand of the last flag instruction
 #define HOST_R26 26 // generic non-volatile (used for inline adc/sbb)
-#define HOST_R27 27 // points to current CacheBlockDynRec (decode.block)
+#define HOST_R27 27 // the block that jumped to the default linking code
 #define HOST_R28 28 // points to fpu
 #define HOST_R29 29 // FC_ADDR
 #define HOST_R30 30 // points to Segs
@@ -197,14 +208,6 @@ static HostReg INLINE gen_addr(Bit32s &addr,HostReg dest) {
 		return FC_REGS_ADDR;
 	}
 
-	if (block_ptr) {
-		off = addr - (Bit32s)block_ptr;
-		if ((Bit16s)off == off) {
-			addr = off;
-			return HOST_R27;
-		}
-	}
-
 #if C_FPU
 	off = addr - (Bit32s)ppc_addr32(&fpu);
 	if ((Bit16s)off == off) {
@@ -216,6 +219,97 @@ static HostReg INLINE gen_addr(Bit32s &addr,HostReg dest) {
 	IMM_OP(15, dest, 0, ((Bit32u)addr+0x8000u)>>16); // lis dest, addr@ha
 	addr = (Bit16s)addr;
 	return dest;
+}
+
+/*
+	Emulated registers in host registers. On the PPE, loading a value that was
+	stored a few cycles ago costs about 50 cycles, and x86 code does nothing
+	else with its registers. So eax-edi, eip and CPU_Cycles also live in r14-r23.
+
+	- Memory is always up to date: every write goes to both places. Compiled
+	  code can read cpu_regs at any time.
+	- After a call of a function that may change them (all but those in
+	  dynrec_keeps_regs), the host registers are stale: mir_valid holds the
+	  good ones while a block is translated.
+	- At the start of every block all of them are good. Jumps to other blocks
+	  load the stale ones first.
+	- eax-edi hold clean values (upper half zero), eip and CPU_Cycles may not.
+*/
+#define MIR_EIP    8
+#define MIR_CYCLES 9
+#define MIR_COUNT  10
+#define MIR_ALL    ((1u<<MIR_COUNT)-1)
+#define HOST_MIR(i) ((HostReg)(14+(i)))
+static Bit32u mir_valid;
+
+// which mirror holds this address, -1 if none; ofs is the byte inside it
+static INLINE int mir_find(Bit32u addr,Bitu &ofs) {
+	Bit32u d=addr-ppc_addr32(&cpu_regs);
+	if (d<9*4) {
+		ofs=d&3;
+		return (int)(d>>2);
+	}
+	ofs=0;
+	return addr==ppc_addr32(&CPU_Cycles) ? MIR_CYCLES : -1;
+}
+
+static void mir_load(int i) {
+	Bit32s addr = (Bit32s)ppc_addr32(i==MIR_CYCLES ? (void*)&CPU_Cycles : (void*)&cpu_regs.regs[i]);
+	HostReg ld = gen_addr(addr, HOST_MIR(i));
+	IMM_OP(32, HOST_MIR(i), ld, addr); // lwz
+}
+
+// host register with a good value of mirror i
+static HostReg mir_use(int i) {
+	if (!(mir_valid & (1u<<i))) {
+		mir_load(i);
+		mir_valid |= 1u<<i;
+	}
+	return HOST_MIR(i);
+}
+
+static void mir_load_all(void) {
+	for (int i=0;i<MIR_COUNT;i++) mir_use(i);
+}
+
+// read size bytes at ofs of mirror i into dest_reg, zero-extended
+static void mir_read(HostReg dest_reg,int i,Bitu ofs,Bitu size) {
+	HostReg m = mir_use(i);
+	if (size==4 && i<MIR_EIP) EXT_OP(m, dest_reg, m, 444, 0);        // mr dest,m
+	else if (size==4) RLW_OP(21, m, dest_reg, 0, 0, 31, 0);          // clrlwi dest,m,0
+	else if (size==2) RLW_OP(21, m, dest_reg, 0, 16, 31, 0);         // clrlwi dest,m,16
+	else if (ofs==3) RLW_OP(21, m, dest_reg, 0, 24, 31, 0);          // clrlwi dest,m,24
+	else RLW_OP(21, m, dest_reg, 24, 24, 31, 0);                     // rlwinm dest,m,24,24,31
+}
+
+// update mirror i after size bytes at ofs were written from src_reg
+static void mir_write(HostReg src_reg,int i,Bitu ofs,Bitu size) {
+	HostReg m = size==4 ? HOST_MIR(i) : mir_use(i);
+	if (size==4) RLW_OP(21, src_reg, m, 0, 0, 31, 0);                // clrlwi m,src,0
+	else if (size==2) RLW_OP(20, src_reg, m, 0, 16, 31, 0);          // rlwimi m,src,0,16,31
+	else if (ofs==3) RLW_OP(20, src_reg, m, 0, 24, 31, 0);           // rlwimi m,src,0,24,31
+	else RLW_OP(20, src_reg, m, 8, 16, 23, 0);                       // rlwimi m,src,8,16,23
+	mir_valid |= 1u<<i;
+}
+
+// operands of the last flag instruction, for dyn_fused_branch()
+enum { FUSE_NONE, FUSE_SUB, FUSE_ADD, FUSE_LOGIC, FUSE_INCDEC };
+static struct { int kind; Bitu size; } fuse;
+
+// state at the branches inside a block
+static struct { const Bit8u* pos; Bit32u mir_valid; } mir_branches[8];
+static Bitu mir_branch_next;
+static INLINE const Bit8u* mir_note_branch(const Bit8u* pos) {
+	mir_branches[mir_branch_next&7].pos=pos;
+	mir_branches[mir_branch_next&7].mir_valid=mir_valid;
+	mir_branch_next++;
+	return pos;
+}
+static INLINE void mir_join(const Bit8u* pos) {
+	Bit32u state=0;
+	for (Bitu i=0;i<8;i++) if (mir_branches[i].pos==pos) state=mir_branches[i].mir_valid;
+	mir_valid&=state;
+	fuse.kind=FUSE_NONE;
 }
 
 // move a 32bit constant value into dest_reg
@@ -242,6 +336,12 @@ static void gen_mov_addr_to_reg(HostReg dest_reg,Bit32u address) {
 // 16bit moves may destroy the upper 16bit of the destination register
 static void gen_mov_word_to_reg(HostReg dest_reg,void* data,bool dword) {
 	Bit32s addr = (Bit32s)ppc_addr32(data);
+	Bitu ofs;
+	int mir = mir_find((Bit32u)addr, ofs);
+	if (mir>=0) {
+		mir_read(dest_reg, mir, ofs, dword?4:2);
+		return;
+	}
 	HostReg ld = gen_addr(addr, dest_reg);
 	IMM_OP(dword ? 32:40, dest_reg, ld, addr);  // lwz/lhz dest, addr@l(ld)
 }
@@ -267,12 +367,22 @@ static void gen_mov_word_from_reg(HostReg src_reg,void* dest,bool dword) {
 	Bit32s addr = (Bit32s)ppc_addr32(dest);
 	HostReg ld = gen_addr(addr, HOST_R8);
 	if (GCC_UNLIKELY(ld == HOST_R8 && src_reg == HOST_R8)) E_Exit("DYNREC: store source clobbered");
+	Bitu ofs;
+	int mir = mir_find(ppc_addr32(dest), ofs);
+	if (mir>=0 && !dword) mir_use(mir); // before the store: loading behind it would stall
 	IMM_OP(dword ? 36 : 44, src_reg, ld, addr);  // stw/sth src,addr@l(ld)
+	if (mir>=0) mir_write(src_reg, mir, ofs, dword?4:2);
 }
 
 // move an 8bit value from memory into dest_reg
 // the upper 24bit of the destination register can be destroyed
 static void gen_mov_byte_to_reg_low(HostReg dest_reg,void* data) {
+	Bitu ofs;
+	int mir = mir_find(ppc_addr32(data), ofs);
+	if (mir>=0) {
+		mir_read(dest_reg, mir, ofs, 1);
+		return;
+	}
 	Bit32s addr = (Bit32s)ppc_addr32(data);
 	HostReg ld = gen_addr(addr, dest_reg);
 	IMM_OP(34, dest_reg, ld, addr);  // lbz dest,addr@l(ld)
@@ -286,7 +396,11 @@ static void gen_mov_byte_from_reg_low(HostReg src_reg,void* dest) {
 	Bit32s addr = (Bit32s)ppc_addr32(dest);
 	HostReg ld = gen_addr(addr, HOST_R8);
 	if (GCC_UNLIKELY(ld == HOST_R8 && src_reg == HOST_R8)) E_Exit("DYNREC: store source clobbered");
+	Bitu ofs;
+	int mir = mir_find(ppc_addr32(dest), ofs);
+	if (mir>=0) mir_use(mir);
 	IMM_OP(38, src_reg, ld, addr);  // stb src_reg,addr@l(ld)
+	if (mir>=0) mir_write(src_reg, mir, ofs, 1);
 }
 
 // convert an 8bit word to a 32bit dword
@@ -309,6 +423,13 @@ static void gen_extend_word(bool sign,HostReg reg) {
 
 // add a 32bit value from memory to a full register
 static void gen_add(HostReg reg,void* op) {
+	Bitu ofs;
+	int mir = mir_find(ppc_addr32(op), ofs);
+	if (mir>=0) {
+		EXT_OP(reg, reg, mir_use(mir), 266, 0); // add reg,reg,m
+		gen_clean_param(reg);
+		return;
+	}
 	gen_mov_word_to_reg(HOST_R8, op, true); // r8 = *(Bit32u*)op
 	EXT_OP(reg, reg, HOST_R8, 266, 0);      // add reg,reg,r8
 	gen_clean_param(reg);
@@ -363,16 +484,30 @@ static void gen_mov_direct_dword(void* dest,Bit32u imm) {
 	gen_mov_word_from_reg(HOST_R9, dest, true);
 }
 
-// move an address into memory; the decoder uses this once, at the start
-// of a block, to store the address of the block
-static void INLINE gen_mov_direct_ptr(void* dest,Bitu imm) {
-	block_ptr = 0;
-	gen_mov_dword_to_reg_imm(HOST_R27, ppc_addr32((void*)imm));
-	// this will be used to look-up the linked blocks
+// The decoder uses this once, at the start of a block, to store the address of
+// the block in cache.block.running. That is only needed by the default linking
+// code, see gen_link_stubs().
+static void INLINE gen_mov_direct_ptr(void*,Bitu imm) {
 	block_ptr = (Bit32u)imm;
+	mir_valid = MIR_ALL;
+	fuse.kind = FUSE_NONE;
+	memset(mir_branches, 0, sizeof(mir_branches));
+	((CacheBlockDynRec*)imm)->link_pos[0] = ((CacheBlockDynRec*)imm)->link_pos[1] = 0;
+}
+
+// at the start of the default linking code
+static void gen_store_running_block(void* dest) {
 	Bit32s addr = (Bit32s)ppc_addr32(dest);
 	HostReg ld = gen_addr(addr, HOST_R8);
 	IMM_OP(sizeof(void*)==8 ? 62 : 36, HOST_R27, ld, addr); // std/stw r27,dest
+}
+
+// the start of a block: return to the core if no cycles are left
+#define DRC_CYCLES_CHECK
+static const Bit8u* gen_create_branch_no_cycles(void) {
+	IMM_OP(11, 0, HOST_MIR(MIR_CYCLES), 0);  // cmpwi r23,0
+	IMM_OP(16, 0x04, 1, 0);                  // ble
+	return cache.pos-4;
 }
 
 // add a 32bit (dword==true) or 16bit (dword==false) constant value to a 32bit memory value
@@ -385,6 +520,22 @@ static void gen_add_direct_word(void* dest,Bit32u imm,bool dword) {
 	}
 	if (!imm) return;
 
+	Bitu ofs;
+	int mir = mir_find(ppc_addr32(dest), ofs);
+	if (mir>=0) {
+		HostReg m = mir_use(mir);
+		HostReg ld = gen_addr(addr, HOST_R8);
+		if (dword) {
+			gen_add_imm_raw(m, imm);
+			if (mir<MIR_EIP) gen_clean_reg(m);
+			IMM_OP(36, m, ld, addr);                   // stw m, addr@l(ld)
+		} else {
+			IMM_OP(14, HOST_R9, m, imm);               // addi r9,m,imm@l
+			IMM_OP(44, HOST_R9, ld, addr);             // sth r9, addr@l(ld)
+			RLW_OP(20, HOST_R9, m, 0, 16, 31, 0);      // rlwimi m,r9,0,16,31
+		}
+		return;
+	}
 	HostReg ld = gen_addr(addr, HOST_R8);
 	IMM_OP(dword ? 32 : 40, HOST_R9, ld, addr); // lwz/lhz r9, addr@l(ld)
 	if (dword) gen_add_imm_raw(HOST_R9, imm);
@@ -447,8 +598,36 @@ static Bitu do_gen_call(void* func,Bit32u* pos,bool pad) {
 	return 16;
 }
 
+// what a function leaves alone (defined behind the functions)
+enum { KEEPS_NOTHING, KEEPS_REGS, KEEPS_REGS_FLAGS, KEEPS_REGS_NOT_CYCLES };
+static int dynrec_keeps(void* func);
+static bool gen_flag_code(Bitu type);
+static int flag_code_kind(Bitu type);
+static Bitu flag_code_type;		// set by InvalidateFlags() for the next call
+#define DRC_NOTE_FLAG_TYPE(type) flag_code_type=(type)
+
 // generate a call to a parameterless function
 static void INLINE gen_call_function_raw(void * func,bool replaceable=true) {
+	Bitu type = flag_code_type;
+	flag_code_type = 0;
+	if (type && gen_flag_code(type)) return;
+	if (type>=t_INCb && type<=t_DECd) {
+		// the call also keeps a copy of the result in r24
+		Bit32u* slot = (Bit32u*)cache.pos;
+		if (do_gen_call(func, slot, true)!=16 || (slot[0]>>26)!=18) E_Exit("DYNREC: function too far away");
+		slot[1] = PPC_EXT(FC_RETOP, HOST_R24, FC_RETOP, 444, 0); // mr r24,r3
+		slot[2] = 0x48000008;                                    // b 8+
+		cache.pos += 16;
+		fuse.kind = FUSE_INCDEC;
+		fuse.size = type==t_INCb || type==t_DECb ? 1 : type==t_INCw || type==t_DECw ? 2 : 4;
+		return;
+	}
+	switch (dynrec_keeps(func)) {
+	case KEEPS_REGS_FLAGS: break;
+	case KEEPS_REGS: fuse.kind = FUSE_NONE; break;
+	case KEEPS_REGS_NOT_CYCLES: fuse.kind = FUSE_NONE; mir_valid &= ~(1u<<MIR_CYCLES); break;
+	default: fuse.kind = FUSE_NONE; mir_valid = 0; break;
+	}
 	cache.pos += do_gen_call(func, (Bit32u*)cache.pos, replaceable);
 }
 
@@ -484,16 +663,38 @@ static void INLINE gen_load_param_mem(Bitu mem,Bitu param) {
 	gen_mov_word_to_reg(RegParams[param], (void*)mem, true);
 }
 
-// jump to an address pointed at by ptr, offset is in imm
+static void gen_jump_code(Bit32u target);
+
+// jump to the block that ptr (link[0].to or link[1].to of this block) points
+// at: a direct jump, changed by PatchLink() when the link changes
 static void gen_jmp_ptr(void * ptr,Bits imm=0) {
-	const Bitu ldop = sizeof(void*)==8 ? 58 : 32;    // ld/lwz
-	Bit32s addr = (Bit32s)ppc_addr32(ptr);
-	HostReg ld = gen_addr(addr, HOST_R8);
-	IMM_OP(ldop, HOST_R8, ld, addr);                 // r8 = *(void**)ptr
-	if ((Bit16s)imm != imm) E_Exit("DYNREC: jump offset out of range");
-	IMM_OP(ldop, HOST_R8, HOST_R8, imm);             // r8 = *(void**)(r8+imm)
-	EXT_OP(HOST_R8, 9, 0, 467, 0);                   // mtctr r8
-	cache_addd(PPC_BCTR);
+	CacheBlockDynRec * block = (CacheBlockDynRec*)(Bitu)block_ptr;
+	Bitu index = ptr==&block->link[0].to ? 0 : 1;
+	if (GCC_UNLIKELY(ptr!=&block->link[index].to)) E_Exit("DYNREC: unknown jump");
+	mir_load_all();
+	block->link_pos[index] = (Bit32u*)cache.pos;
+	gen_jump_code(ppc_addr32(link_blocks[index].cache.start)); // changed by gen_link_stubs()
+}
+
+// rarely executed code at the end of the block: jumps to blocks that are not
+// linked yet go to the default linking code, with the block in r27
+static void gen_link_stubs(void) {
+	CacheBlockDynRec * block = (CacheBlockDynRec*)(Bitu)block_ptr;
+	for (Bitu i=0;i<2;i++) {
+		if (!block->link_pos[i]) continue;
+		block->link_stub[i] = cache.pos;
+		gen_mov_dword_to_reg_imm(HOST_R27, block_ptr);
+		gen_jump_code(ppc_addr32(link_blocks[i].cache.start));
+		*block->link_pos[i] = 0x48000000 | ((ppc_addr32(block->link_stub[i])-ppc_addr32(block->link_pos[i])) & 0x03FFFFFC);
+	}
+}
+
+void CacheBlockDynRec::PatchLink(Bitu index,const Bit8u * target) {
+	Bit32u * pos = link_pos[index];
+	if (!pos) return;
+	if (!target) target = link_stub[index];
+	*(volatile Bit32u*)pos = 0x48000000 | ((ppc_addr32(target)-ppc_addr32(pos)) & 0x03FFFFFC); // b target
+	__asm__ volatile("dcbst 0,%0; sync; icbi 0,%0; sync; isync" : : "r"(pos) : "memory");
 }
 
 // conditional jump if register is zero
@@ -503,7 +704,7 @@ static const Bit8u* gen_create_branch_on_zero(HostReg reg,bool dword) {
 	else IMM_OP(11, 0, reg, 0);                   // cmpwi cr0,reg,0
 
 	IMM_OP(16, 0x0C, 2, 0); // beq
-	return cache.pos-4;
+	return mir_note_branch(cache.pos-4);
 }
 
 // conditional jump if register is nonzero
@@ -513,7 +714,7 @@ static const Bit8u* gen_create_branch_on_nonzero(HostReg reg,bool dword) {
 	else IMM_OP(11, 0, reg, 0);                   // cmpwi cr0,reg,0
 
 	IMM_OP(16, 0x04, 2, 0); // bne
-	return cache.pos-4;
+	return mir_note_branch(cache.pos-4);
 }
 
 // calculate relative offset and fill it into the location pointed to by data
@@ -521,6 +722,7 @@ static void gen_fill_branch(const Bit8u* data) {
 	Bits len = cache.pos-data;
 	if (GCC_UNLIKELY(len >= 0x8000 || len < 0)) E_Exit("DYNREC: branch out of range");
 	((Bit16u*)data)[1] = (Bit16u)(len & 0xFFFC);
+	mir_join(data);
 }
 
 // conditional jump if register is nonzero
@@ -531,7 +733,7 @@ static const Bit8u* gen_create_branch_long_nonzero(HostReg reg,bool isdword) {
 	else IMM_OP(11, 0, reg, 0);                   // cmpwi cr0,reg,0
 
 	IMM_OP(16, 0x04, 2, 0); // bne
-	return cache.pos-4;
+	return mir_note_branch(cache.pos-4);
 }
 
 // compare 32bit-register against zero and jump if value less/equal than zero
@@ -571,9 +773,10 @@ static void gen_jump_code(Bit32u target) {
 	cache_addd(0x48000000 | (off & 0x03FFFFFC)); // b target
 }
 
-// stack frame: 112 bytes ABI area (linkage and parameter save), then r26-r31
-#define PPC_FRAME_SIZE 176
+// stack frame: 112 bytes ABI area (linkage and parameter save), then r14-r31
+#define PPC_FRAME_SIZE 256
 #define PPC_FRAME_REGS 112
+#define PPC_SAVED_REGS 18
 
 // descriptor that makes the generated entry code callable from C
 // (runcode_descriptor is defined in dyn_cache.h)
@@ -581,6 +784,7 @@ static void gen_jump_code(Bit32u target) {
 // gen_run_code is assumed to be called exactly once, gen_return_function() jumps back to it
 static Bit32u epilog_addr;
 static Bit32u getCF_glue;
+static Bit32u mir_reload_addr;
 
 static void gen_load_base(HostReg reg,const volatile void* base) {
 	Bit32u a = ppc_addr32(base);
@@ -601,7 +805,7 @@ static void gen_run_code(void) {
 	EXT_OP(HOST_R0, 8, 0, 339, 0);                              // mflr r0
 	IMM_OP(62, HOST_R0, HOST_R1, 16);                           // std r0,16(r1)
 	IMM_OP(62, HOST_R1, HOST_R1, (Bit32u)(-PPC_FRAME_SIZE)|1);  // stdu r1,-framesize(r1)
-	for (i=0;i<6;i++) IMM_OP(62, HOST_R26+i, HOST_R1, PPC_FRAME_REGS+i*8); // std
+	for (i=0;i<PPC_SAVED_REGS;i++) IMM_OP(62, 14+i, HOST_R1, PPC_FRAME_REGS+i*8); // std
 	EXT_OP(FC_OP1, 9, 0, 467, 0);                               // mtctr r3
 
 	gen_load_base(FC_SEGS_ADDR, &Segs);
@@ -609,11 +813,19 @@ static void gen_run_code(void) {
 #if C_FPU
 	gen_load_base(HOST_R28, &fpu);
 #endif
+	mir_valid = 0;
+	mir_load_all();
 	cache_addd(PPC_BCTR);
+
+	// subroutine that loads all mirrors
+	mir_reload_addr = ppc_addr32(cache.pos);
+	mir_valid = 0;
+	mir_load_all();
+	cache_addd(PPC_BLR);
 
 	// epilog
 	epilog_addr = ppc_addr32(cache.pos);
-	for (i=0;i<6;i++) IMM_OP(58, HOST_R26+i, HOST_R1, PPC_FRAME_REGS+i*8); // ld
+	for (i=0;i<PPC_SAVED_REGS;i++) IMM_OP(58, 14+i, HOST_R1, PPC_FRAME_REGS+i*8); // ld
 	IMM_OP(14, HOST_R1, HOST_R1, PPC_FRAME_SIZE);               // addi r1,r1,framesize
 	IMM_OP(58, HOST_R0, HOST_R1, 16);                           // ld r0,16(r1)
 	EXT_OP(HOST_R0, 8, 0, 467, 0);                              // mtlr r0
@@ -629,14 +841,82 @@ static void gen_return_function(void) {
 	gen_jump_code(epilog_addr);
 }
 
+// Instructions whose flags are saved by code instead of a function call
+#define FLAG_CODE_SIZE 8
+static int flag_code_kind(Bitu type) {
+	switch (type) {
+	case t_ADDb: case t_ADDw: case t_ADDd: return FUSE_ADD;
+	case t_SUBb: case t_SUBw: case t_SUBd:
+	case t_CMPb: case t_CMPw: case t_CMPd: return FUSE_SUB;
+	case t_ANDb: case t_ANDw: case t_ANDd: case t_TESTb: case t_TESTw: case t_TESTd:
+	case t_ORb: case t_ORw: case t_ORd: case t_XORb: case t_XORw: case t_XORd: return FUSE_LOGIC;
+	default: return FUSE_NONE;
+	}
+}
+
+static Bitu flag_code_size(Bitu type) {
+	switch (type) {
+	case t_ADDb: case t_SUBb: case t_CMPb: case t_ANDb: case t_TESTb: case t_ORb: case t_XORb: return 1;
+	case t_ADDw: case t_SUBw: case t_CMPw: case t_ANDw: case t_TESTw: case t_ORw: case t_XORw: return 2;
+	default: return 4;
+	}
+}
+
+static void gen_store_flag_value(HostReg reg,GenReg32& var,Bitu size) {
+	if (size==4) gen_mov_word_from_reg(reg, &var.dword[DW_INDEX], true);
+	else if (size==2) gen_mov_word_from_reg(reg, &var.word[W_INDEX], false);
+	else gen_mov_byte_from_reg_low(reg, &var.byte[BL_INDEX]);
+}
+
+// Do the operation and store what the lazy flags need. The operands are in
+// FC_OP1 and FC_OP2, the result goes to FC_RETOP. Copies stay in r24 and r25.
+static bool gen_flag_code(Bitu type) {
+	const int kind = flag_code_kind(type);
+	if (kind==FUSE_NONE) return false;
+	const Bitu size = flag_code_size(type);
+	const Bit8u* start = cache.pos;
+	HostReg res = FC_RETOP;
+	if (kind==FUSE_LOGIC) {
+		Bitu op = 28; // and
+		if (type==t_ORb || type==t_ORw || type==t_ORd) op = 444;
+		if (type==t_XORb || type==t_XORw || type==t_XORd) op = 316;
+		EXT_OP(FC_OP1, HOST_R24, FC_OP2, op, 0);
+		if (type!=t_TESTb && type!=t_TESTw && type!=t_TESTd) EXT_OP(HOST_R24, FC_RETOP, HOST_R24, 444, 0); // mr
+		res = HOST_R24;
+	} else {
+		gen_store_flag_value(FC_OP1, lflags.var1, size);
+		gen_store_flag_value(FC_OP2, lflags.var2, size);
+		if (kind==FUSE_SUB) {
+			EXT_OP(FC_OP1, HOST_R24, FC_OP1, 444, 0);     // mr r24,op1
+			EXT_OP(FC_OP2, HOST_R25, FC_OP2, 444, 0);     // mr r25,op2
+			EXT_OP(FC_RETOP, FC_OP2, FC_OP1, 40, 0);      // subf
+		} else {
+			EXT_OP(FC_OP1, HOST_R25, FC_OP1, 444, 0);     // mr r25,op1
+			EXT_OP(HOST_R24, FC_OP1, FC_OP2, 266, 0);     // add r24,op1,op2
+			EXT_OP(HOST_R24, FC_RETOP, HOST_R24, 444, 0); // mr ret,r24
+		}
+	}
+	gen_store_flag_value(res, lflags.res, size);
+	IMM_OP(14, HOST_R0, 0, type);                         // li r0,type
+	Bit32s addr = (Bit32s)ppc_addr32(&lflags.type);
+	HostReg ld = gen_addr(addr, HOST_R8);
+	IMM_OP(sizeof(lflags.type)==8 ? 62 : 36, HOST_R0, ld, addr); // std/stw
+	Bitu used = (Bitu)(cache.pos-start)/4;
+	if (used>FLAG_CODE_SIZE) E_Exit("DYNREC: lazy flags are out of reach");
+	for (;used<FLAG_CODE_SIZE;used++) cache_addd(PPC_NOP);
+	fuse.kind = kind;
+	fuse.size = size;
+	return true;
+}
+
 #ifdef DRC_FLAGS_INVALIDATION
 // called when a call to a function can be replaced by a
 // call to a simpler function
-// The slot is four instructions long. Results may leave rubbish in the upper
+// The slot is four instructions long, or eight if gen_flag_code() made it. Results may leave rubbish in the upper
 // half of FC_RETOP, the parameters are clean.
 static void gen_fill_function_ptr(const Bit8u * pos,void* fct_ptr,Bitu flags_type) {
 	Bit32u *op = (Bit32u*)pos;
-	Bit32u *end = op+4;
+	Bit32u *end = op+(flag_code_kind(flags_type)!=FUSE_NONE ? FLAG_CODE_SIZE : 4);
 
 	switch (flags_type) {
 #ifdef DRC_FLAGS_INVALIDATION_DCODE
@@ -777,43 +1057,41 @@ static void gen_add_seg32_to_reg(HostReg reg,Bitu index) {
 // mov 16bit value from cpu_regs[index] into dest_reg using FC_REGS_ADDR (index modulo 2 must be zero)
 // 16bit moves may destroy the upper 16bit of the destination register
 static void gen_mov_regval16_to_reg(HostReg dest_reg,Bitu index) {
-	IMM_OP(40, dest_reg, FC_REGS_ADDR, index); // lhz
+	gen_mov_word_to_reg(dest_reg, (Bit8u*)&cpu_regs+index, false);
 }
 
 // mov 32bit value from cpu_regs[index] into dest_reg using FC_REGS_ADDR (index modulo 4 must be zero)
 static void gen_mov_regval32_to_reg(HostReg dest_reg,Bitu index) {
-	IMM_OP(32, dest_reg, FC_REGS_ADDR, index); // lwz
+	gen_mov_word_to_reg(dest_reg, (Bit8u*)&cpu_regs+index, true);
 }
 
 // move an 8bit value from cpu_regs[index] into dest_reg using FC_REGS_ADDR
 // the upper 24bit of the destination register can be destroyed
 static void gen_mov_regbyte_to_reg_low(HostReg dest_reg,Bitu index) {
-	IMM_OP(34, dest_reg, FC_REGS_ADDR, index); // lbz
+	gen_mov_byte_to_reg_low(dest_reg, (Bit8u*)&cpu_regs+index);
 }
 static void INLINE gen_mov_regbyte_to_reg_low_canuseword(HostReg dest_reg,Bitu index) {
-	IMM_OP(34, dest_reg, FC_REGS_ADDR, index); // lbz
+	gen_mov_byte_to_reg_low(dest_reg, (Bit8u*)&cpu_regs+index);
 }
 
 // add a 32bit value from cpu_regs[index] to a full register using FC_REGS_ADDR (index modulo 4 must be zero)
 static void gen_add_regval32_to_reg(HostReg reg,Bitu index) {
-	IMM_OP(32, HOST_R8, FC_REGS_ADDR, index);  // lwz
-	EXT_OP(reg, reg, HOST_R8, 266, 0);         // add
-	gen_clean_param(reg);
+	gen_add(reg, (Bit8u*)&cpu_regs+index);
 }
 
 // move 16bit of register into cpu_regs[index] using FC_REGS_ADDR (index modulo 2 must be zero)
 static void gen_mov_regval16_from_reg(HostReg src_reg,Bitu index) {
-	IMM_OP(44, src_reg, FC_REGS_ADDR, index);  // sth
+	gen_mov_word_from_reg(src_reg, (Bit8u*)&cpu_regs+index, false);
 }
 
 // move 32bit of register into cpu_regs[index] using FC_REGS_ADDR (index modulo 4 must be zero)
 static void gen_mov_regval32_from_reg(HostReg src_reg,Bitu index) {
-	IMM_OP(36, src_reg, FC_REGS_ADDR, index);  // stw
+	gen_mov_word_from_reg(src_reg, (Bit8u*)&cpu_regs+index, true);
 }
 
 // move the lowest 8bit of a register into cpu_regs[index] using FC_REGS_ADDR
 static void gen_mov_regbyte_from_reg_low(HostReg src_reg,Bitu index) {
-	IMM_OP(38, src_reg, FC_REGS_ADDR, index);  // stb
+	gen_mov_byte_from_reg_low(src_reg, (Bit8u*)&cpu_regs+index);
 }
 
 // move 32bit (dword==true) or 16bit (dword==false) of a register into cpu_regs[index] using FC_REGS_ADDR

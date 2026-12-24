@@ -32,6 +32,7 @@
 #include "dosbox.h"
 #include "video.h"
 #include "render.h"
+#include "vga.h"
 #include "setup.h"
 #include "control.h"
 #include "mapper.h"
@@ -154,6 +155,49 @@ static void RENDER_ClearCacheHandler(const void * src) {
 	render.scale.lineHandler( src );
 }
 
+#if defined(__PPU__)
+/*
+	PS3: pictures with a palette are not converted here. The addresses of the
+	lines are collected and given to the front end, which lets an SPE do the
+	work (ps3_draw returns false if it cannot).
+*/
+bool (*ps3_draw_wanted)(void);
+bool (*ps3_draw)(const Bit8u* const* lines, unsigned width, unsigned height, bool twice, const Bit32u* palette);
+extern Bitu RDOSGFXwidth, RDOSGFXheight;
+static struct {
+	bool on;		// for the present picture
+	Bitu count, repeat;
+	const Bit8u* lines[SCALER_MAXHEIGHT];
+	Bit8u copy[SCALER_MAXHEIGHT][1024];
+} direct;
+
+static void RENDER_DirectLineHandler(const void * s) {
+	if (direct.count>=render.src.height) return;
+	const Bit8u* line=(const Bit8u*)s;
+	if (line<vga.mem.linear || line>=vga.mem.linear+vga.vmemsize) {
+		// made in a temporary buffer (text modes)
+		memcpy(direct.copy[direct.count],line,render.src.width);
+		line=direct.copy[direct.count];
+	}
+	direct.lines[direct.count++]=line;
+}
+
+static bool RENDER_DirectPossible(void) {
+	if (!ps3_draw || !ps3_draw_wanted || !ps3_draw_wanted()) return false;
+	const Bitu w=render.src.width, h=render.src.height;
+	return render.scale.inMode==scalerMode8 && render.scale.outMode==scalerMode32 && h && !(w&7) && w<=1024 &&
+		(RDOSGFXwidth==w || RDOSGFXwidth==2*w) && (RDOSGFXheight==h || RDOSGFXheight==2*h) && RDOSGFXheight<=768;
+}
+
+static void RENDER_DirectEnd(void) {
+	const Bitu h=render.src.height, repeat=RDOSGFXheight/h;
+	static const Bit8u* lines[768];
+	if (direct.count<h) return;
+	for (Bitu y=0;y<h*repeat;y++) lines[y]=direct.lines[y/repeat];
+	ps3_draw(lines,render.src.width,h*repeat,RDOSGFXwidth!=render.src.width,render.pal.lut.b32);
+}
+#endif
+
 bool RENDER_StartUpdate(void) {
 	if (GCC_UNLIKELY(render.updating))
 		return false;
@@ -167,6 +211,20 @@ bool RENDER_StartUpdate(void) {
 	if (render.scale.inMode == scalerMode8) {
 		Check_Palette();
 	}
+#if defined(__PPU__)
+	const bool was_direct=direct.on;
+	direct.on=RENDER_DirectPossible();
+	if (direct.on) {
+		direct.count=0;
+		render.scale.outWrite=0;
+		render.scale.clearCache=false;
+		render.fullFrame=true;
+		RENDER_DrawLine=RENDER_DirectLineHandler;
+		render.updating=true;
+		return true;
+	}
+	if (was_direct) render.scale.clearCache=true;	// the other way has missed changes
+#endif
 	render.scale.inLine = 0;
 	render.scale.outLine = 0;
 	render.scale.cacheRead = (Bit8u*)&scalerSourceCache;
@@ -228,6 +286,9 @@ void RENDER_EndUpdate( bool abort ) {
 		return;
 #endif
 	RENDER_DrawLine = RENDER_EmptyLineHandler;
+#if defined(__PPU__)
+	if (direct.on && !abort) RENDER_DirectEnd();
+#endif
 	if (GCC_UNLIKELY(CaptureState & (CAPTURE_IMAGE|CAPTURE_VIDEO))) {
 		Bitu pitch, flags;
 		flags = 0;

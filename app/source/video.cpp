@@ -6,10 +6,16 @@
 #include <cell/gcm.h>
 #include <rsx/rsx.h>
 #include <sysutil/video.h>
+#include <sys/spu.h>
+#include "../spu/draw_job.h"
+extern "C" {
+#include "ps3dosbox_draw_bin.h"
+}
 
 #define HOST_SIZE (1024 * 1024)
 #define MAX_WIDTH 1024
 #define MAX_HEIGHT 768
+#define DRAW_LABEL 80		// RSX label written by the SPE
 
 extern unsigned char int10_font_08[256 * 8];	// the core's VGA font
 
@@ -74,17 +80,20 @@ void draw_text(uint32_t* pixels, unsigned width, unsigned height, size_t pitch, 
 	}
 }
 
-void video_present(const uint32_t* pixels, unsigned width, unsigned height, size_t pitch, float aspect,
-		const char* status, bool wait) {
-	if (!pixels || !width || !height || width > MAX_WIDTH || height > MAX_HEIGHT) return;
+// waits for the previous picture; false if it is not on the screen yet
+static bool screen_ready(bool wait) {
 	if (pending) {
 		int timeout = 100;
 		while (cellGcmGetFlipStatus() != 0) {
-			if (!wait || !timeout--) return;
+			if (!wait || !timeout--) return false;
 			usleep(1000);
 		}
 		pending = false;
 	}
+	return true;
+}
+
+static void check_size(unsigned width, unsigned height, float aspect) {
 	if (width != last_width || height != last_height || aspect != last_aspect) {
 		last_width = width;
 		last_height = height;
@@ -95,11 +104,11 @@ void video_present(const uint32_t* pixels, unsigned width, unsigned height, size
 		memset(screen[back], 0, screen_width * screen_height * 4);
 		clear_frames--;
 	}
-	uint32_t* to = source[back];
-	for (unsigned y = 0; y < height; y++)
-		memcpy(to + y * width, (const char*)pixels + y * pitch, width * 4);
-	if (status && *status) draw_text(to, width, height, width * 4, 0, height - 8, status, 0xFFFFFF, 0x000060);
+}
 
+// Scales source[back] to the screen and shows it. label: the RSX waits until
+// the SPE has written this number (0: the picture is already complete).
+static void scale_and_flip(unsigned width, unsigned height, float aspect, uint32_t label) {
 	// largest picture with the wanted shape; pixels are not square in SD modes
 	if (aspect < 0.5f || aspect > 3.f) aspect = 4.f / 3.f;
 	float shape = (wide ? 16.f / 9.f : 4.f / 3.f);
@@ -131,6 +140,7 @@ void video_present(const uint32_t* pixels, unsigned width, unsigned height, size
 	surface.offset = screen_offset[back];
 	__asm__ volatile("sync" : : : "memory");
 	gcmContextData* context = (gcmContextData*)CELL_GCM_CURRENT;
+	if (label) rsxSetWaitLabel(context, DRAW_LABEL, label);
 	rsxSetTransferScaleMode(context, GCM_TRANSFER_LOCAL_TO_LOCAL, GCM_TRANSFER_SURFACE);
 	rsxSetTransferScaleSurface(context, &scale, &surface);
 	cellGcmResetFlipStatus();
@@ -139,6 +149,92 @@ void video_present(const uint32_t* pixels, unsigned width, unsigned height, size
 	cellGcmSetWaitFlip(CELL_GCM_CURRENT);
 	pending = true;
 	back ^= 1;
+}
+
+void video_present(const uint32_t* pixels, unsigned width, unsigned height, size_t pitch, float aspect,
+		const char* status, bool wait) {
+	if (!pixels || !width || !height || width > MAX_WIDTH || height > MAX_HEIGHT) return;
+	if (!screen_ready(wait)) return;
+	check_size(width, height, aspect);
+	uint32_t* to = source[back];
+	for (unsigned y = 0; y < height; y++)
+		memcpy(to + y * width, (const char*)pixels + y * pitch, width * 4);
+	if (status && *status) draw_text(to, width, height, width * 4, 0, height - 8, status, 0xFFFFFF, 0x000060);
+
+	scale_and_flip(width, height, aspect, 0);
+}
+
+/*
+	Pictures with a palette are drawn by an SPE: it reads the lines from the
+	video memory of the emulated card and writes RGB into the memory of the RSX.
+	The RSX waits for it before scaling, so the PPE never waits.
+*/
+static bool spe_ready;
+static sys_spu_group_t spe_group;
+static sys_spu_thread_t spe_thread;
+static sysSpuImage spe_image;
+static DrawJob job __attribute__((aligned(128)));
+static uint32_t job_palette[256] __attribute__((aligned(128)));
+static uint32_t job_lines[DRAW_MAX_LINES] __attribute__((aligned(128)));
+static volatile uint32_t* draw_label;
+
+bool video_draw_init(void) {
+	static char name[] = "draw";
+	sysSpuThreadGroupAttribute group;
+	sysSpuThreadAttribute thread;
+	sysSpuThreadArgument argument;
+	memset(&group, 0, sizeof(group));
+	memset(&thread, 0, sizeof(thread));
+	memset(&argument, 0, sizeof(argument));
+	group.nsize = thread.nsize = sizeof(name);
+	group.name = thread.name = name;
+	argument.arg0 = (uintptr_t)&job;
+	draw_label = (volatile uint32_t*)cellGcmGetLabelAddress(DRAW_LABEL);
+	*draw_label = 0;
+	int rc;
+	if ((rc = sysSpuInitialize(1, 0)) || (rc = sysSpuImageImport(&spe_image, ps3dosbox_draw_bin, 0)) ||
+		(rc = sysSpuThreadGroupCreate(&spe_group, 1, 100, &group)) ||
+		(rc = sysSpuThreadInitialize(&spe_thread, spe_group, 0, &spe_image, &thread, &argument)) ||
+		(rc = sysSpuThreadSetConfiguration(spe_thread, 0)) || (rc = sysSpuThreadGroupStart(spe_group))) {
+		log_line("drawing: SPE not available (%08x)", (unsigned)rc);
+		return false;
+	}
+	log_line("drawing: SPE");
+	return spe_ready = true;
+}
+
+bool video_draw_indexed(const uint8_t* const* lines, unsigned width, unsigned height, bool twice,
+		const uint32_t* palette, float aspect) {
+	if (!spe_ready || width << twice > MAX_WIDTH || height > MAX_HEIGHT || width & 7 || !height) return false;
+	if (!screen_ready(false)) return true;		// too fast for the screen, skip this one
+	check_size(width << twice, height, aspect);
+	for (unsigned y = 0; y < height; y++) job_lines[y] = (uint32_t)(uintptr_t)lines[y];
+	memcpy(job_palette, palette, sizeof(job_palette));
+	job.lines = (uint32_t)(uintptr_t)job_lines;
+	job.palette = (uint32_t)(uintptr_t)job_palette;
+	job.to = (uint32_t)(uintptr_t)source[back];
+	job.label = (uint32_t)(uintptr_t)draw_label;
+	if (!++job.number) ++job.number;
+	job.width = width;
+	job.height = height;
+	job.twice = twice;
+	__asm__ volatile("sync" : : : "memory");
+	if (sysSpuThreadWriteSignal(spe_thread, 0, DRAW_SIGNAL_JOB)) { spe_ready = false; return false; }
+	scale_and_flip(width << twice, height, aspect, job.number);
+	return true;
+}
+
+// before the end of the process: nothing may be left running
+void video_close(void) {
+	screen_ready(true);
+	if (spe_ready) {
+		u32 cause, status;
+		spe_ready = false;
+		sysSpuThreadWriteSignal(spe_thread, 0, 0);
+		sysSpuThreadGroupJoin(spe_group, &cause, &status);
+		sysSpuThreadGroupDestroy(spe_group);
+		sysSpuImageClose(&spe_image);
+	}
 }
 
 #ifdef AUTOTEST

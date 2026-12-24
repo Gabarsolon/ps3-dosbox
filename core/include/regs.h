@@ -85,6 +85,14 @@ union GenReg32 {
 
 #endif
 
+// variables that recompiled code uses all the time; kept together so that one
+// base register reaches them all
+#if defined(__powerpc64__) || defined(__PPU__)
+#define DYN_HOT __attribute__((section("dosbox_hot")))
+#else
+#define DYN_HOT
+#endif
+
 struct CPU_Regs {
 	GenReg32 regs[8],ip;
 	Bitu flags;

@@ -51,8 +51,12 @@ static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,Phys
 	gen_mov_direct_ptr(&cache.block.running,(Bitu)decode.block);
 
 	// start with the cycles check
+#ifdef DRC_CYCLES_CHECK
+	save_info_dynrec[used_save_info_dynrec].branch_pos=gen_create_branch_no_cycles();
+#else
 	gen_mov_word_to_reg(FC_RETOP,&CPU_Cycles,true);
 	save_info_dynrec[used_save_info_dynrec].branch_pos=gen_create_branch_long_leqzero(FC_RETOP);
+#endif
 	save_info_dynrec[used_save_info_dynrec].type=cycle_check;
 	used_save_info_dynrec++;
 
@@ -600,7 +604,7 @@ restart_prefix:
     goto finish_block;
 core_close_block:
 	dyn_reduce_cycles();
-	dyn_return(BR_Normal);
+	dyn_return_indirect();
 	dyn_closeblock();
 	goto finish_block;
 illegalopcode:
