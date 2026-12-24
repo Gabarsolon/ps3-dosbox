@@ -105,4 +105,4 @@ def main():
         except Exception: pass
     sys.exit("not back at the XMB: look at the TV")
 
-main()
+if __name__ == "__main__": main()
