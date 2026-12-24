@@ -37,8 +37,10 @@ static bool before(const Entry& a, const Entry& b) {
 static std::vector<Entry> list_folder(const std::string& folder) {
 	std::vector<Entry> list;
 	if (folder.empty()) {
-		static const char* const roots[] = {DATA_DIR, "/dev_hdd0/game/PS3DOSBOX/USRDIR/dos", "/dev_usb000/dosbox",
-			"/dev_usb001/dosbox", "/dev_usb006/dosbox", "/dev_usb007/dosbox"};
+		// two shortcuts, then every drive
+		static const char* const roots[] = {DATA_DIR, "/dev_hdd0/game/PS3DOSBOX/USRDIR/dos", "/dev_hdd0",
+			"/dev_usb000", "/dev_usb001", "/dev_usb002", "/dev_usb003", "/dev_usb004", "/dev_usb005", "/dev_usb006",
+			"/dev_usb007", "/dev_bdvd", "/dev_cf", "/dev_sd", "/dev_ms"};
 		for (const char* r : roots) if (is_directory(r)) list.push_back({r, r, true});
 		return list;
 	}
@@ -112,7 +114,7 @@ bool pick_program(char* result, size_t size, const char* notice) {
 		draw_text(canvas, WIDTH, HEIGHT, pitch, 16, 32, line, 0x80C0FF, 0x101030);
 		if (list.empty()) {
 			draw_text(canvas, WIDTH, HEIGHT, pitch, 16, 56, "Nothing to start here.", 0xC0C0C0, 0x101030);
-			draw_text(canvas, WIDTH, HEIGHT, pitch, 16, 72, "Copy DOS games to " DATA_DIR " or to a folder named dosbox on USB.",
+			draw_text(canvas, WIDTH, HEIGHT, pitch, 16, 72, "Only folders, .exe .com .bat .conf .iso .cue and .img files are listed.",
 				0xC0C0C0, 0x101030);
 		}
 		const int first = selected - selected % ROWS;
@@ -130,8 +132,8 @@ bool pick_program(char* result, size_t size, const char* notice) {
 #ifdef AUTOTEST
 		extern void save_picture(const uint32_t* pixels, unsigned w, unsigned h, size_t pitch, const char* name);
 		if (folder.empty()) {
-			save_picture(canvas, WIDTH, HEIGHT, pitch, "autotest.ppm");
-			folder = DATA_DIR;
+			save_picture(canvas, WIDTH, HEIGHT, pitch, "drives.ppm");
+			folder = "/dev_hdd0";
 			list = list_folder(folder);
 			continue;
 		}
