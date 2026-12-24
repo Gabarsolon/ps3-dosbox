@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <spu_intrinsics.h>
 #include <spu_mfcio.h>
+#include <sys/spu_thread.h>
 #include "draw_job.h"
 
 #define TAG_LOAD(i) (i)			// one tag per line buffer
@@ -66,5 +67,6 @@ int main(uint64_t job_ea, uint64_t unused1, uint64_t unused2, uint64_t unused3) 
 		mfc_put((char*)label + (job.label & 15), job.label, 4, TAG_JOB, 0, 0);
 		wait_tag(TAG_JOB);
 	}
+	sys_spu_thread_exit(0);		// returning from main() is a fatal stop code and hangs the join
 	return 0;
 }

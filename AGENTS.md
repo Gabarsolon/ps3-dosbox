@@ -25,3 +25,4 @@ Goal: DOS games on the PS3 at a good speed, with the recompiler. Owner: Gabarsol
 - Read a function's address through `ppc_code32()`: the compiler otherwise drops functions that only generated code calls.
 - PS3DK's `sys/stat.h` removes `st_mtime` and friends; `core/libretro/ps3_compat.h` brings them back.
 - Many x86 flags are undefined after some instructions. The test generator hides those; a new difference in flags only may be one of them.
+- An SPE program ends with `sys_spu_thread_exit()`. Returning from `main()` hangs the app at its end. After a run in RPCS3 look for `fatal` in its log and check that the process finished.

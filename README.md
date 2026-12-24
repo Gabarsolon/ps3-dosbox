@@ -33,7 +33,8 @@ _Last update: 2026-12-24. Runs on a real console. Recompiler about twice as fast
 | File list, picture scaling, DOS prompt, drawing on an SPE | works | PROVEN (RPCS3) |
 | Generated code on a real console | works | PROVEN (CECH-25xx, Evilnat 4.93) |
 | Same game on the console, fixed 20000 cycles, version 0.1.1 against a 0.2.0 build without SPE drawing and flag skipping | race 139 % to 249 % speed, menus 100 % to 183 % | PROVEN (console) |
-| The final 0.2.0 on a console: SPE drawing, automatic cycles for a whole race | not measured yet | UNKNOWN |
+| The same race on the console at fixed 50000 cycles, before and after SPE drawing and flag skipping | 128 % to 165 % speed | PROVEN (console) |
+| Automatic cycles for a whole race on the console, build without SPE drawing | 100 % speed at about 50800 cycles | PROVEN (console) |
 | Sound, keyboard and mouse | not checked by a person | UNKNOWN |
 
 ## Install

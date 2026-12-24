@@ -5,8 +5,8 @@
   "version": "0.2.0",
   "app_ver": "00.20",
   "package": "PS3-DOSBox.pkg",
-  "size_bytes": 1976544,
-  "sha256": "093504ad4e16bd396bffa0f7ad5a4de8bcfa235be98ba570b7a0779e8ba95ec5",
+  "size_bytes": 1976736,
+  "sha256": "4f1764520469d57d32443b5b79a1e5cd63c2c0000654c8a47d8c4f6a5ce13c17",
   "files": [
     {
       "file": "ICON0.PNG",
@@ -20,8 +20,8 @@
     },
     {
       "file": "USRDIR/EBOOT.BIN",
-      "bytes": 1939376,
-      "sha256": "01a57b1ac9ce58d0def29d60872f9fbf69d4808e9382992370dd97bf524ff797"
+      "bytes": 1939568,
+      "sha256": "0a721f6ed92795f6b141879d49f96873744089a170f0f614280487309c50a242"
     },
     {
       "file": "USRDIR/LICENSE.txt",
