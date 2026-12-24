@@ -5,6 +5,8 @@ Goal: DOS games on the PS3 at a good speed, with the recompiler. Owner: Gabarsol
 ## Rules
 
 - Do not install or send anything to the console without the owner's explicit OK for that build. Install packages only from the idle XMB, never while a game or app runs.
+- Startup messages of the console (disk check, error report to Sony, and similar): the answer is always NO. Never confirm them: no disk check or repair, no report. Close them with Circle or "No", and look at the TV picture before and after every button press. If a message has no such way out, stop and ask the owner.
+- Look at the TV picture before sending `/play.ps3` or any button. webMAN may press buttons itself to start an app, and those can confirm a message that is open. Status "(XMB)" does not mean that no message is open.
 - The app stays a normal application: no flash, firmware or hypervisor writes, no kernel patches.
 - Label claims in docs PROVEN / INFERRED / CLAIMED / UNKNOWN. An emulator result is not a console result.
 - Ask before publishing releases or tags. Test programs and commits are fine.
