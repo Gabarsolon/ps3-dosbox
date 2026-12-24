@@ -667,7 +667,7 @@ finish_block:
 	if (drc_block_log) {
 		fprintf(drc_block_log,"%x %x %x ",(unsigned)(Bitu)decode.block->cache.start,(unsigned)(cache.pos-decode.block->cache.start),(unsigned)decode.code_start);
 		for (PhysPt p=decode.code_start;p<decode.code;p++) fprintf(drc_block_log,"%02x",mem_readb(p));
-		fprintf(drc_block_log," %d %u %u\n",cpu.code.big?32:16,(unsigned)drc_blocks,(unsigned)(drc_hot_end-decode.block->cache.start)/4-5);
+		fprintf(drc_block_log," %d%s %u %u\n",cpu.code.big?32:16,decode.block->flat ? "f" : "",(unsigned)drc_blocks,(unsigned)(drc_hot_end-decode.block->cache.start)/4-5);
 	}
 #endif
 //	LOG_MSG("Created block size %d start %d end %d",decode.block->cache.size,decode.block->page.start,decode.block->page.end);
