@@ -623,6 +623,10 @@ static INLINE void cache_addq(Bit64u val) {
 
 static void dyn_return(BlockReturn retcode,bool ret_exception);
 static void dyn_run_code(void);
+#if defined(C_TARGETCPU) && (C_TARGETCPU == PPC64BE)
+static Bitu runcode_descriptor[3];
+static void ppc_flush_code(const Bit8u* start,Bitu size);
+#endif
 
 
 /* Define temporary pagesize so the MPROTECT case and the regular case share as much code as possible */
@@ -645,6 +649,27 @@ static Bitu dyn_host_pagesize(void) {
 #endif
 
 static bool cache_initialized = false;
+
+#if defined(C_TARGETCPU) && (C_TARGETCPU == PPC64BE)
+/* The PS3 only executes code inside the text segment, and that is also the only
+   place where the relative branches of the generated code reach the program.
+   The section is placed by the linker script; it takes no space in the file. */
+#define DYN_CODECACHE_STR2(x) #x
+#define DYN_CODECACHE_STR(x) DYN_CODECACHE_STR2(x)
+#ifdef __lv2ppu__
+#define DYN_CODECACHE_FLAGS "ax"
+#else
+#define DYN_CODECACHE_FLAGS "awx"
+#endif
+__asm__(
+	"	.pushsection .dosbox_codecache,\"" DYN_CODECACHE_FLAGS "\",@nobits\n"
+	"	.balign 65536\n"
+	"	.globl dosbox_codecache\n"
+	"dosbox_codecache:\n"
+	"	.space " DYN_CODECACHE_STR(CACHE_TOTAL) "+" DYN_CODECACHE_STR(CACHE_MAXSIZE) "+2*65536\n"
+	"	.popsection\n");
+extern "C" Bit8u dosbox_codecache[];
+#endif
 
 static void cache_init(bool enable) {
 	Bits i;
@@ -672,6 +697,8 @@ static void cache_init(bool enable) {
 				MEM_COMMIT,PAGE_EXECUTE_READWRITE);
 			if (!cache_code_start_ptr)
 				cache_code_start_ptr=(Bit8u*)malloc(CACHE_TOTAL+CACHE_MAXSIZE+PAGESIZE_TEMP-1+PAGESIZE_TEMP);
+#elif defined(C_TARGETCPU) && (C_TARGETCPU == PPC64BE)
+			cache_code_start_ptr=dosbox_codecache;
 #elif defined (HAVE_LIBNX) || defined(__SWITCH2__)
 			cache_code_start_ptr=(Bit8u*)mmap(NULL, CACHE_TOTAL+CACHE_MAXSIZE+PAGESIZE_TEMP-1+PAGESIZE_TEMP, 0, 0, 0, 0);
 #elif defined (VITA)
@@ -709,6 +736,12 @@ static void cache_init(bool enable) {
 			block->cache.size=CACHE_TOTAL;
 			block->cache.next=0;						// last block in the list
 		}
+#if defined(C_TARGETCPU) && (C_TARGETCPU == PPC64BE)
+		// the link blocks jump into the run code, so that has to come first
+		cache.pos=&cache_code_link_blocks[64];
+		core_dynrec.runcode=(BlockReturn (*)(const Bit8u*))(void*)runcode_descriptor;
+		dyn_run_code();
+#endif
 		// setup the default blocks for block linkage returns
 		cache.pos=&cache_code_link_blocks[0];
 		link_blocks[0].cache.start=cache.pos;
@@ -719,7 +752,9 @@ static void cache_init(bool enable) {
 		// link code that returns with a special return code
 		dyn_return(BR_Link2,false);
 
-#if (C_DYNREC)
+#if defined(C_TARGETCPU) && (C_TARGETCPU == PPC64BE)
+		ppc_flush_code(cache_code_link_blocks,PAGESIZE_TEMP);
+#elif (C_DYNREC)
 		cache.pos=&cache_code_link_blocks[64];
 		core_dynrec.runcode=(BlockReturn (*)(const Bit8u*))cache.pos;
 //		link_blocks[1].cache.start=cache.pos;

@@ -479,7 +479,7 @@ struct CPUBlock {
 	struct {
 		Bitu which,error;
 	} exception;
-	Bits direction;
+	Bit32s direction;
 	bool trap_skip;
 	Bit32u drx[8];
 	Bit32u trx[8];

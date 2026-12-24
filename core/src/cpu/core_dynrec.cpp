@@ -140,13 +140,11 @@ static void IllegalOptionDynrec(const char* msg) {
 
 static struct {
 	BlockReturn (*runcode)(const Bit8u*);		// points to code that can start a block
-	Bitu callback;				// the occurred callback
+	Bit32u callback;			// the occurred callback (stored as 32bit by the generated code)
 	Bitu readdata;				// spare space used when reading from memory
 	Bit32u protected_regs[8];	// space to save/restore register values
 } core_dynrec;
 
-
-#include "dyn_cache.h"
 
 #define X86			0x01
 #define X86_64		0x02
@@ -154,6 +152,9 @@ static struct {
 #define ARMV4LE		0x04
 #define ARMV7LE		0x05
 #define ARMV8LE		0x07
+#define PPC64BE		0x08
+
+#include "dyn_cache.h"
 
 #if C_TARGETCPU == X86_64
 #include "core_dynrec/risc_x64.h"
@@ -165,6 +166,14 @@ static struct {
 #include "core_dynrec/risc_armv4le.h"
 #elif C_TARGETCPU == ARMV8LE
 #include "core_dynrec/risc_armv8le.h"
+#elif C_TARGETCPU == PPC64BE
+#include "core_dynrec/risc_ppc64be.h"
+#endif
+
+#ifndef DRC_GUEST_IMM_SWAPPED
+// host and guest use the same byte order
+#define gen_mov_LE_word_to_reg gen_mov_word_to_reg
+#define gen_add_LE gen_add
 #endif
 
 #include "core_dynrec/decoder.h"

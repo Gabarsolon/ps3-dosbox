@@ -23,6 +23,9 @@
 #elif defined(__mips__) && defined(__MIPSEL__)
 #define C_DYNREC 0
 #define C_TARGETCPU MIPSEL
+#elif defined(__powerpc64__) && defined(__BIG_ENDIAN__)
+#define C_DYNREC 1
+#define C_TARGETCPU PPC64BE
 #endif
 
 #endif

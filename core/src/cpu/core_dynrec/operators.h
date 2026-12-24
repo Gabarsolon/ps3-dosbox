@@ -1556,7 +1556,7 @@ static Bit16u DRC_CALL_CONV dynrec_dimul_word(Bit16u op1,Bit16u op2) DRC_FC;
 static Bit16u DRC_CALL_CONV dynrec_dimul_word(Bit16u op1,Bit16u op2) {
 	FillFlagsNoCFOF();
 	Bits res=((Bit16s)op1) * ((Bit16s)op2);
-	if ((res>-32768)  && (res<32767)) {
+	if ((res>=-32768)  && (res<=32767)) {
 		SETFLAGBIT(CF,false);
 		SETFLAGBIT(OF,false);
 	} else {
@@ -1570,7 +1570,7 @@ static Bit32u DRC_CALL_CONV dynrec_dimul_dword(Bit32u op1,Bit32u op2) DRC_FC;
 static Bit32u DRC_CALL_CONV dynrec_dimul_dword(Bit32u op1,Bit32u op2) {
 	FillFlagsNoCFOF();
 	Bit64s res=((Bit64s)((Bit32s)op1))*((Bit64s)((Bit32s)op2));
-	if ((res>-((Bit64s)(2147483647)+1)) && (res<(Bit64s)2147483647)) {
+	if ((res>=-((Bit64s)(2147483647)+1)) && (res<=(Bit64s)2147483647)) {
 		SETFLAGBIT(CF,false);
 		SETFLAGBIT(OF,false);
 	} else {
