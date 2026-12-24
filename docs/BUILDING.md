@@ -26,7 +26,14 @@ The last command writes 320 random DOS programs (seeds 1 to 40), runs each one w
 
 Differences between `normal` and `host` in FPU programs can be the sign of a NaN, which the two CPUs choose differently.
 
-This runs the backend with 64-bit pointers, on an emulator without an instruction cache.
+The recompiler tests run the backend with 64-bit pointers, on an emulator without an instruction cache.
+
+Whole games: `build/ppc64/runner script file.txt dynamic outdir` plays a script (`app/source/script.h`) with a fixed clock, so two runs give the same pictures, and prints a hash of the picture every 100 frames. Compare the cores or two versions with it.
+
+## Measuring on a console
+
+`python tools/ps3_bench.py --host <console> [--eboot EBOOT.BIN] script.txt` needs webMAN MOD and the installed app, with the console idle at the XMB. It starts the app with the script and prints speed, slowest frame and the share of CPU, drawing and sound at each `mark`.
+
 
 ## Application in RPCS3
 

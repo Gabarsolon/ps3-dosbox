@@ -9,32 +9,32 @@ The older PS3 port, DoPsBox (2011), has only the interpreter and gets slow above
 <!-- progress:start -->
 ## Progress
 
-![Project progress 57%](docs/progress.svg)
+![Project progress 86%](docs/progress.svg)
 
-**Overall: about 57%** (effort-weighted estimate; the real risk is not evenly spread).
+**Overall: about 86%** (effort-weighted estimate; the real risk is not evenly spread).
 
 | Stage | Weight | Done |
 |---|---:|---|
 | 64-bit PowerPC recompiler, tested against the interpreter | 35% | `██████████` 95.0% |
 | PS3 application (video, sound, input, file list) | 25% | `████████░░` 75.0% |
 | Package build and checks | 5% | `██████████` 100% |
-| Recompiler runs on a real console | 20% | `░░░░░░░░░░` 0% |
-| Speed work after console measurements | 15% | `░░░░░░░░░░` 0% |
+| Recompiler runs on a real console | 20% | `█████████░` 90.0% |
+| Speed work after console measurements | 15% | `███████░░░` 70.0% |
 
-_Last update: 2026-12-24. The recompiler works in the PS3 program under RPCS3 and gives the same results as the interpreter. Not tried on a console yet._
+_Last update: 2026-12-24. Runs on a real console. Recompiler about twice as fast as in 0.1.1 there; SPE drawing and automatic cycles still need a full console run._
 <!-- progress:end -->
 
 ## What is tested
 
 | What | Result | Label |
 |---|---|---|
-| Recompiler against interpreter, 512 random programs (16-bit, 32-bit protected mode, strings, jumps, self-modifying code, FPU) on emulated big-endian PowerPC64 | no differences | PROVEN (PC, qemu) |
-| The PS3 program itself, 32 of these programs on the recompiler | same results | PROVEN (RPCS3, with a writable text segment) |
-| File list, picture scaling, DOS prompt, a program that writes a file | works | PROVEN (RPCS3) |
-| Speed against the interpreter | about 4 times on qemu, 2.5 times on RPCS3 | PROVEN (PC); the PS3 can be different |
-| Generated code on a real console | not tried; other PS3 homebrew does it the same way | UNKNOWN for this app |
-| Sound, controller, keyboard and mouse | written, not checked by a person | UNKNOWN |
-| Games, and speed on a real console | not tried | UNKNOWN |
+| Recompiler against interpreter, more than 1500 random programs (16-bit, 32-bit protected mode, strings, jumps, self-modifying code, FPU) on emulated big-endian PowerPC64 | no differences | PROVEN (PC, qemu) |
+| A 3D rally game, 4900 frames | same pictures with and without the newest optimisations | PROVEN (PC, qemu) |
+| File list, picture scaling, DOS prompt, drawing on an SPE | works | PROVEN (RPCS3) |
+| Generated code on a real console | works | PROVEN (CECH-25xx, Evilnat 4.93) |
+| Same game on the console, fixed 20000 cycles, version 0.1.1 against a 0.2.0 build without SPE drawing and flag skipping | race 139 % to 249 % speed, menus 100 % to 183 % | PROVEN (console) |
+| The final 0.2.0 on a console: SPE drawing, automatic cycles for a whole race | not measured yet | UNKNOWN |
+| Sound, keyboard and mouse | not checked by a person | UNKNOWN |
 
 ## Install
 
@@ -63,7 +63,7 @@ R3 changes the mode, L3 shows the speed, L3+R3 together go back to the file list
 ## CPU core and cycles
 
 - **dynamic**: always the recompiler. **auto**: recompiler for protected-mode games only. **normal**: interpreter.
-- Cycles **auto** runs real-mode games at 3000 cycles and protected-mode games as fast as possible. Raise the number for slow games, lower it for games that run too fast.
+- Cycles **auto** runs real-mode games at 3000 cycles and protected-mode games as fast as possible. "As fast as possible" is measured all the time and leaves a small reserve for smooth pictures and sound. Raise the number for slow games, lower it for games that run too fast.
 
 To compare the cores on your console, start `BENCH.COM` (in the app's own `dos` folder) with cycles **max**, once with core dynamic and once with normal.
 

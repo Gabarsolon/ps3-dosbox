@@ -19,11 +19,30 @@ DOSBox's `dynrec` core turns blocks of x86 code into calls and short instruction
 | Register | Use |
 |---|---|
 | r3-r10 | parameters, results, temporary values |
-| r26 | value kept across the carry flag call in ADC and SBB |
+| r14-r21 | eax to edi; memory always has the same value |
+| r22 / r23 | eip / remaining cycles |
+| r24 / r25 | operands or result of the last add, sub, cmp or logic instruction |
+| r26 | result of the last inc or dec; value kept across the carry flag call in ADC and SBB |
 | r27 | current block |
 | r28 / r30 / r31 | FPU state / segment registers / x86 registers |
 | r29 | address of the current memory operand |
 
-## Ideas for more speed
+## What makes the code fast
 
-Measure on a console first. The newer dosbox-wii backend (late 2026) has these: joining compare and branch, direct links between blocks, memory access without a call, x86 registers kept in PowerPC registers, FPU instructions without a call. PPE specific: avoid shifts by a register count, they are microcoded.
+- x86 registers stay in PowerPC registers. Writes also go to memory, so C functions need no preparation; a function that changes registers makes the copies invalid.
+- Memory accesses, push and pop use the page table directly. Only pages with a handler and accesses across a page end call a function; that code is outside the main path.
+- The common instructions store their lazy flags in place, and compare plus conditional jump become one PowerPC compare and branch.
+- At the end of a block the first instructions of both ways are examined. Flags that are overwritten there are not stored, or only on the way that needs them. The examined bytes behind the block count as part of the block, so changing them discards it.
+- Blocks jump to each other directly. `PatchLink()` changes the jump when a link is made or removed. RET and indirect jumps look up the next block without leaving the generated code.
+
+What is left in a 3D game (Network Q RAC Rally, qemu profile): 55 % generated code, 4 % flags for rotate instructions, 3 % the lookup after RET. FPU code without calls would not help this game.
+
+## Automatic cycles
+
+DOSBox's own control cuts the cycles to a third after every delay of 15 ms, which happens all the time on this console. The PS3 version measures the time per emulated cycle and the time for everything else and aims at 93 % of the available time (`core/src/dosbox.cpp`).
+
+## Drawing on an SPE
+
+Pictures with a palette are not converted by the PPE. `render.cpp` collects the addresses of the lines, `app/spu/draw.c` reads them by DMA, converts them and writes into video memory, and the RSX waits for its label before it scales the picture. Other picture formats, and pictures with a message or the on-screen keyboard over them, use the normal path. x86 code itself cannot be spread over SPEs: each instruction depends on the one before.
+
+Mixing the sound takes under 1 % of the PPE time in the rally game, so it stays there.

@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#define APP_VERSION "0.1.1"
+#define APP_VERSION "0.2.0"
 #define DATA_DIR "/dev_hdd0/dosbox"
 
 // log.cpp: /dev_hdd0/dosbox/ps3-dosbox.log
