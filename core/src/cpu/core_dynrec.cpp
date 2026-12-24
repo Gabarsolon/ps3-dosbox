@@ -181,6 +181,13 @@ DYN_HOT static struct {
 #include "core_dynrec/ppc64be_inline.h"
 #endif
 
+// the A20 line or paging was switched
+void CPU_Core_Dynrec_LayoutChanged(void) {
+#ifdef DRC_DIRECT
+	next_blocks_clear();
+#endif
+}
+
 CacheBlockDynRec * LinkBlocks(BlockReturn ret) {
 	CacheBlockDynRec * block=NULL;
 	// the last instruction was a control flow modifying instruction

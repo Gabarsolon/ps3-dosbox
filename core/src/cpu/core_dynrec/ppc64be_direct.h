@@ -15,13 +15,15 @@
 		logic				r24 = result
 		shift				r24 = operand, r25 = count
 		neg					r24 = operand
+		adc, sbb			r24, r25 = operands, bit 16 of r28 = carry before it
 	and bits 8-15 are the type of a later inc or dec (0: none) with the result
 	in r26, which keeps the carry of the other one. Jumps from block to block
 	leave them there; flags_store_addr puts them into memory.
 */
 
 static void dynrec_store_flags(Bit32u r24,Bit32u r25,Bit32u r26,Bit32u r28) {
-	const Bitu type = r28 & 0xFF, incdec = r28 >> 8;
+	const Bitu type = r28 & 0xFF, incdec = (r28 >> 8) & 0xFF;
+	const Bit32u carry = (r28 >> 16) & 1;
 	if (type) {
 		Bitu size = 4;
 		switch (type) {
@@ -42,6 +44,8 @@ static void dynrec_store_flags(Bit32u r24,Bit32u r25,Bit32u r26,Bit32u r28) {
 		case t_SARw: res = (Bit32u)((Bit32s)(Bit16s)r24>>r25); break;
 		case t_SARd: res = (Bit32u)((Bit32s)r24>>r25); break;
 		case t_NEGb: case t_NEGw: case t_NEGd: res = 0-r24; break;
+		case t_ADCd: res = r24+r25+carry; lflags.oldcf = carry; break;
+		case t_SBBd: res = r24-(r25+carry); lflags.oldcf = carry; break;
 		}
 		const bool shift = type>=t_SHLb && type<=t_SARd;
 		if (size==4) {
@@ -95,6 +99,12 @@ static struct {
 	bool a_clean;		// a has no rubbish above its size
 	bool only_result;	// only a comparison of a with 0 is needed
 } dyn_flags;
+
+// more kinds for direct comparisons, only for a jump directly behind
+enum {
+	FUSE_RESULT = 100,	// a holds the result
+	FUSE_BIT			// a holds the carry, nothing else is known
+};
 
 static PhysPt dyn_scanned;	// end of the code that decided about flags
 
@@ -236,14 +246,17 @@ static bool direct_decode(void) {
 	case 0x68: case 0xA9: imm = iz; break;
 	case 0x6A: case 0xA8: imm = 1; break;
 	case 0x69: case 0x81: case 0xC7: ins.modrm = true; imm = iz; break;
-	case 0x6B: case 0x80: case 0x82: case 0x83: case 0xC0: case 0xC1: case 0xC6: case 0x1A4: case 0x1AC:
+	case 0x6B: case 0x80: case 0x82: case 0x83: case 0xC0: case 0xC1: case 0xC6: case 0x1A4: case 0x1AC: case 0x1BA:
 		ins.modrm = true; imm = 1; break;
 	case 0x84: case 0x85: case 0x86: case 0x87: case 0x88: case 0x89: case 0x8A: case 0x8B: case 0x8D:
 	case 0xD0: case 0xD1: case 0xD3: case 0xF6: case 0xF7: case 0xFE: case 0xFF:
 	case 0x1AF: case 0x1B6: case 0x1B7: case 0x1BE: case 0x1BF:
+	case 0x1A3: case 0x1AB: case 0x1B3: case 0x1BB: case 0x1A5: case 0x1AD:
+	case 0x190: case 0x191: case 0x192: case 0x193: case 0x194: case 0x195: case 0x196: case 0x197:
+	case 0x198: case 0x199: case 0x19A: case 0x19B: case 0x19C: case 0x19D: case 0x19E: case 0x19F:
 		ins.modrm = true; break;
 	case 0x90: case 0x91: case 0x92: case 0x93: case 0x94: case 0x95: case 0x96: case 0x97:
-	case 0x98: case 0x99: case 0xC3: case 0xC9:
+	case 0x60: case 0x61: case 0x98: case 0x99: case 0xC3: case 0xC9:
 		break;
 	case 0xA0: case 0xA1: case 0xA2: case 0xA3: imm = ins.ad32 ? 4 : 2; break;
 	case 0xE8: imm = iz; break;
@@ -524,6 +537,14 @@ static bool direct_compare(BranchTypes type,Bitu &bo,Bitu &bi,bool test) {
 	default: bi = LT; break;
 	}
 	HostReg a = pending ? dyn_flags.a : kind==FUSE_INCDEC ? HOST_R26 : HOST_R24;
+	if (kind==FUSE_RESULT || kind==FUSE_BIT) {
+		if ((cond==BR_B)!=(kind==FUSE_BIT) || (kind==FUSE_RESULT && cond!=BR_Z && cond!=BR_S)) return false;
+		a = dyn_flags.a;
+		if (kind==FUSE_BIT) {
+			bi = EQ;	// the carry is set if a is not 0
+			bo = negated ? 12 : 4;
+		}
+	}
 	const bool result = kind!=FUSE_SUB || (pending && dyn_flags.only_result);
 	if (!result && cond!=BR_S) {
 		if (test) return true;
@@ -567,7 +588,7 @@ static bool direct_compare(BranchTypes type,Bitu &bo,Bitu &bi,bool test) {
 		EXT_OP(0, a, b, is_signed ? 0 : 32, 0);                         // cmpw/cmplw
 		return true;
 	}
-	if (cond==BR_B) {
+	if (cond==BR_B && kind!=FUSE_BIT) {
 		if (kind!=FUSE_ADD) return false;
 		if (test) return true;
 		HostReg b = HOST_R25;	// carry: the result is below an operand
@@ -611,12 +632,16 @@ static bool direct_branch(void) {
 	mir_load_all();
 	dyn_reduce_cycles();
 	direct_compare(jcc.type, bo, bi, false);
+	const bool loop = jcc.offset<0;
+	if (loop) bo ^= 8;	// the other way round
 	IMM_OP(16, bo, bi, 0);                                              // bc
 	const Bit8u* branch = mir_note_branch(cache.pos-4);
 	const Bitu eip = decode.code-decode.code_start;
 	const auto flags = dyn_flags;
-	for (Bitu way=0;way<2;way++) {
-		if (way) gen_fill_branch(branch);
+	for (Bitu i=0;i<2;i++) {
+		// the loop goes on without a jump here
+		const Bitu way = loop ? 1-i : i;
+		if (i) gen_fill_branch(branch);
 		dyn_flags = flags;
 		if (flags.state==FLAGS_PENDING) {
 			// inc and dec leave the carry where it is
@@ -650,6 +675,14 @@ static bool direct_has_carry(void) {
 		(dyn_flags.kind==FUSE_LOGIC || ((dyn_flags.kind==FUSE_ADD || dyn_flags.kind==FUSE_SUB) && dyn_flags.size==4));
 }
 
+// carry of an addition or subtraction to r5: both times r24 is below r25
+static void direct_carry(void) {
+	ppc_rlwinm(HOST_R5, HOST_R24, 0, 0, 31);
+	ppc_rlwinm(HOST_R6, HOST_R25, 0, 0, 31);
+	ppc_sub(HOST_R5, HOST_R5, HOST_R6);
+	cache_addd((30u<<26)|((Bit32u)HOST_R5<<21)|((Bit32u)HOST_R5<<16)|(1u<<11)|(31u<<6)|(1u<<5)); // rldicl r5,r5,1,63
+}
+
 // The two-operand instructions. The first operand is general register dst or
 // memory (dst<0), the second one is register src, memory (src<0) or imm.
 static bool direct_alu(int op,Bitu size,int dst,int src,bool b_imm,Bit32u imm,Bitu left) {
@@ -661,10 +694,9 @@ static bool direct_alu(int op,Bitu size,int dst,int src,bool b_imm,Bit32u imm,Bi
 	if (carry && (size!=4 || !direct_has_carry())) return false;
 	FlagPlan plan;
 	if (carry) {
-		// only if nothing reads the new flags; the scan starts behind this instruction
-		if (direct_needed(decode.code+ins.len)!=FLAGS_NONE) return false;
 		direct_accept();
-		plan = PLAN_NONE;
+		InvalidateFlags();
+		plan = direct_needed(decode.code)==FLAGS_NONE ? PLAN_NONE : PLAN_REGISTERS;
 	} else {
 		direct_accept();
 		plan = direct_plan(kind, left);
@@ -716,11 +748,12 @@ static bool direct_alu(int op,Bitu size,int dst,int src,bool b_imm,Bit32u imm,Bi
 	}
 	if (carry) {
 		const bool any = dyn_flags.kind!=FUSE_LOGIC;
-		if (any) { // both times: r24 is below r25
-			ppc_rlwinm(HOST_R5, HOST_R24, 0, 0, 31);
-			ppc_rlwinm(HOST_R6, HOST_R25, 0, 0, 31);
-			ppc_sub(HOST_R5, HOST_R5, HOST_R6);
-			cache_addd((30u<<26)|((Bit32u)HOST_R5<<21)|((Bit32u)HOST_R5<<16)|(1u<<11)|(31u<<6)|(1u<<5)); // rldicl r5,r5,1,63
+		if (any) direct_carry();
+		if (plan==PLAN_REGISTERS) {
+			ppc_mr(HOST_R24, a);
+			if (b_imm) ppc_li(HOST_R25, imm); else ppc_mr(HOST_R25, b);
+			direct_flags_type(FUSE_NONE, size, type);
+			if (any) ppc_rlwimi(HOST_R28, HOST_R5, 16, 15, 15);
 		}
 		direct_alu_op(op==ALU_ADC ? ALU_ADD : ALU_SUB, d, a, b, b_imm, imm);
 		if (any) {
@@ -778,10 +811,10 @@ static bool direct_single(SingleOps op,Bitu size,int dst,Bitu left) {
 	} else a = direct_get((Bitu)dst, size, FC_OP1);
 	const HostReg d = dst>=0 && size==4 ? HOST_MIR(dst) : FC_OP1;
 	if (plan!=PLAN_NONE && dst<0) plan = PLAN_REGISTERS;
-	if (op==SOP_NEG && plan==PLAN_JUMP) plan = PLAN_REGISTERS;
-	if (op==SOP_NEG && plan==PLAN_REGISTERS) {
+	if (op==SOP_NEG && (plan==PLAN_REGISTERS || plan==PLAN_JUMP)) {
 		ppc_mr(HOST_R24, a);
-		direct_flags_type(FUSE_NONE, size, t_NEGb+add);
+		direct_flags_type(plan==PLAN_JUMP ? FUSE_RESULT : FUSE_NONE, size, t_NEGb+add);
+		dyn_flags.a = d;
 	}
 	switch (op) {
 	case SOP_INC: IMM_OP(14, d, a, 1); break;
@@ -808,6 +841,17 @@ static bool direct_single(SingleOps op,Bitu size,int dst,Bitu left) {
 // shifts and rotations; count<0: by cl
 static bool direct_shift(Bitu op,Bitu size,int dst,int count,Bitu left) {
 	if (op==SHIFT_SAL) op = SHIFT_SHL;
+	if (op==SHIFT_RCR && count==1 && size==4 && dst>=0 && direct_has_carry() && direct_needed(decode.code+ins.len)==FLAGS_NONE) {
+		// average of two numbers
+		direct_accept();
+		InvalidateFlags();
+		const HostReg d = mir_use(dst);
+		if (dyn_flags.kind!=FUSE_LOGIC) direct_carry();
+		ppc_rlwinm(d, d, 31, 1, 31);
+		if (dyn_flags.kind!=FUSE_LOGIC) ppc_rlwimi(d, HOST_R5, 31, 0, 0);
+		mir_written(dst);
+		return true;
+	}
 	if (op==SHIFT_RCL || op==SHIFT_RCR) return false;
 	if (count>=0) {
 		count &= 31;
@@ -819,14 +863,19 @@ static bool direct_shift(Bitu op,Bitu size,int dst,int count,Bitu left) {
 		if (count==0) return false;
 	} else if (count>=(int)(size*8)) return false;
 	FlagPlan plan = PLAN_NONE;
-	if (rotate || count<0) {
+	bool maybe = false;	// a shift by 0 keeps the flags
+	if (!rotate && count<0 && direct_needed(decode.code+ins.len)!=FLAGS_NONE) {
+		direct_accept();
+		mf_functions_num = 0;
+		maybe = true;
+	} else if (rotate || count<0) {
 		if (direct_needed(decode.code+ins.len)!=FLAGS_NONE) return false;
 		direct_accept();
 		InvalidateFlags();
 	} else {
 		direct_accept();
 		plan = direct_plan(FUSE_NONE, left);
-		if (plan==PLAN_JUMP || (dst<0 && plan!=PLAN_NONE)) plan = PLAN_REGISTERS;
+		if (dst<0 && plan!=PLAN_NONE) plan = PLAN_REGISTERS;
 	}
 	HostReg ea = 0,a;
 	if (dst<0) {
@@ -835,16 +884,25 @@ static bool direct_shift(Bitu op,Bitu size,int dst,int count,Bitu left) {
 		a = FC_OP1;
 	} else a = direct_get((Bitu)dst, size, FC_OP1);
 	const HostReg d = dst>=0 && size==4 ? HOST_MIR(dst) : FC_OP1;
-	if (plan==PLAN_REGISTERS) {
-		const Bitu type = (op==SHIFT_SHL ? t_SHLb : op==SHIFT_SHR ? t_SHRb : t_SARb)+(size==4 ? 2 : size-1);
+	const Bitu type = (op==SHIFT_SHL ? t_SHLb : op==SHIFT_SHR ? t_SHRb : t_SARb)+(size==4 ? 2 : size-1);
+	if (plan==PLAN_REGISTERS || plan==PLAN_JUMP) {
 		ppc_mr(HOST_R24, a);
 		ppc_li(HOST_R25, (Bit32u)count);
-		direct_flags_type(FUSE_NONE, size, type);
+		direct_flags_type(plan==PLAN_JUMP ? FUSE_RESULT : FUSE_NONE, size, type);
+		dyn_flags.a = d;
 	}
 	const Bitu bits = size*8;
 	if (count<0) {
 		ppc_rlwinm(HOST_R0, mir_use(DRC_REG_ECX), 0, 27, 31);
 		if (op==SHIFT_ROR) EXT_OP(HOST_R0, HOST_R0, 0, 104, 0);         // neg r0,r0
+		if (maybe) {
+			IMM_OP(11, 0, HOST_R0, 0);                                  // cmpwi r0,0
+			IMM_OP(16, 12, 2, 16);                                      // beq over the next three
+			EXT_OP(a, HOST_R24, a, 444, 0);                             // mr r24,a
+			EXT_OP(HOST_R0, HOST_R25, HOST_R0, 444, 0);                 // mr r25,r0
+			IMM_OP(14, HOST_R28, 0, type);                              // li r28,type
+			dyn_flags.state = FLAGS_UNKNOWN;
+		}
 		switch (op) {
 		case SHIFT_SHL: EXT_OP(a, d, HOST_R0, 24, 0); break;            // slw
 		case SHIFT_SHR: EXT_OP(a, d, HOST_R0, 536, 0); break;           // srw
@@ -886,6 +944,90 @@ static void direct_push(HostReg val) {
 	direct_write(HOST_R7, val, 4);
 	IMM_OP(14, esp, esp, -4);
 	mir_written(DRC_REG_ESP);
+}
+
+// pushad, popad: one look at the TLB for all eight
+static void direct_all(bool push) {
+	mir_load_all();	// the state after the rare case: everything is loaded again
+	const HostReg esp = HOST_MIR(DRC_REG_ESP);
+	HostReg start = esp;
+	if (push) {
+		start = HOST_R7;
+		IMM_OP(14, start, esp, -32);                                    // addi r7,esp,-32
+	} else ppc_mr(HOST_R7, esp);
+	gen_host_address(HOST_R7, 32, push);
+	for (int i=7;i>=0;i--) {
+		if (push) gen_guest_store(HOST_MIR(i), 4);
+		else if (i!=DRC_REG_ESP) gen_guest_load(HOST_MIR(i), 4);
+		if (i) IMM_OP(14, HOST_R9, HOST_R9, 4);                         // addi r9,r9,4
+	}
+	IMM_OP(14, esp, esp, push ? -32 : 32);
+	slow_path_done(push ? SLOW_PUSHA : SLOW_POPA, HOST_R7, FC_OP1, 4);
+	for (int i=0;i<8;i++) if (!push || i==DRC_REG_ESP) mir_written(i);
+}
+
+// bt, bts, btr, btc of a register; the bit number is in register src or imm (src<0)
+static bool direct_bit(Bitu op,int dst,int src,Bitu n,Bitu left) {
+	if (ins.size!=4 || dst<0) return false;
+	const PhysPt end = decode.code+ins.len;
+	bool jump = false;
+	if (direct_needed(end)!=FLAGS_NONE) {
+		// the carry is new and the other flags stay: only for a jump with the carry
+		if (!left) return false;
+		decode.code += ins.len;
+		decode.page.index += ins.len;
+		jump = direct_find_jcc() && (jcc.type & ~1)==BR_B && jcc.needed[0]==FLAGS_NONE && jcc.needed[1]==FLAGS_NONE;
+		decode.code -= ins.len;
+		decode.page.index -= ins.len;
+		if (!jump) return false;
+	}
+	direct_accept();
+	mf_functions_num = 0;
+	const HostReg d = mir_use(dst);
+	n &= 31;
+	if (src>=0) {
+		ppc_rlwinm(HOST_R0, mir_use(src), 0, 27, 31);
+		if (jump) EXT_OP(d, FC_OP1, HOST_R0, 536, 0);                   // srw r3,d,r0
+		if (op) {
+			ppc_li(HOST_R4, 1);
+			EXT_OP(HOST_R4, HOST_R4, HOST_R0, 24, 0);                   // slw r4,r4,r0
+		}
+		if (jump) ppc_rlwinm(FC_OP1, FC_OP1, 0, 31, 31);
+		switch (op) {
+		case 1: ppc_or(d, d, HOST_R4); break;
+		case 2: EXT_OP(d, d, HOST_R4, 60, 0); break;                    // andc
+		case 3: ppc_xor(d, d, HOST_R4); break;
+		}
+	} else {
+		if (jump) ppc_rlwinm(FC_OP1, d, (32-n)&31, 31, 31);
+		switch (op) {
+		case 1: ppc_ori(d, d, 1u<<n, false); break;
+		case 2: ppc_andi(d, d, ~(1u<<n)); break;
+		case 3: ppc_ori(d, d, 1u<<n, true); break;
+		}
+	}
+	if (op) mir_written(dst);
+	if (jump) {
+		direct_flags_pending(FUSE_BIT, 4, 0, FC_OP1);
+		dyn_flags.only_result = true;
+	}
+	return true;
+}
+
+static bool direct_set(int dst) {
+	Bitu bo = 0,bi = 0;
+	const BranchTypes type = (BranchTypes)(ins.op&15);
+	if (dyn_flags.state!=FLAGS_IN_REGISTERS || !direct_compare(type, bo, bi, true)) return false;
+	direct_accept();
+	HostReg ea = 0;
+	if (dst<0) ea = direct_ea();
+	direct_compare(type, bo, bi, false);
+	ppc_li(FC_OP1, 1);
+	IMM_OP(16, bo, bi, 8);                                              // bc over the next one
+	ppc_li(FC_OP1, 0);
+	if (dst<0) direct_write(ea, FC_OP1, 1);
+	else direct_put((Bitu)dst, 1, FC_OP1);
+	return true;
 }
 
 static bool direct_mov(void) {
@@ -1012,6 +1154,13 @@ static int direct_translate(Bitu left) {
 		mir_written((int)(op&7));
 		return 1;
 	}
+	case 0x60: case 0x61:
+		if (!dyn_flat || size!=4) return 0;
+		direct_accept();
+		direct_all(op==0x60);
+		return 1;
+	case 0x1A3: case 0x1AB: case 0x1B3: case 0x1BB: return direct_bit((op>>3)&3, rm, (int)ins.reg, 0, left);
+	case 0x1BA: return ins.reg>=4 && direct_bit(ins.reg&3, rm, -1, ins.imm, left);
 	case 0x68: case 0x6A:
 		if (!dyn_flat || size!=4) return 0;
 		direct_accept();
@@ -1142,6 +1291,20 @@ static int direct_translate(Bitu left) {
 		mir_written(rm);
 		return 1;
 	}
+	case 0x1A5: case 0x1AD: {
+		if (size!=4 || rm<0 || direct_needed(decode.code+ins.len)!=FLAGS_NONE) return 0;
+		direct_accept();
+		InvalidateFlags();
+		const bool to_left = op==0x1A5;
+		const HostReg d = mir_use(rm), r = mir_use((int)ins.reg);
+		ppc_rlwinm(HOST_R0, mir_use(DRC_REG_ECX), 0, 27, 31);
+		IMM_OP(8, HOST_R5, HOST_R0, 32);                                // subfic r5,r0,32
+		EXT_OP(d, HOST_R3, HOST_R0, to_left ? 24 : 536, 0);             // slw/srw r3,d,r0
+		EXT_OP(r, HOST_R4, HOST_R5, to_left ? 536 : 24, 0);             // srw/slw r4,r,r5; a count of 32 makes 0
+		ppc_or(d, HOST_R3, HOST_R4);
+		mir_written(rm);
+		return 1;
+	}
 	case 0x69: case 0x6B: case 0x1AF: {
 		if (direct_needed(decode.code+ins.len)!=FLAGS_NONE) return 0;
 		direct_accept();
@@ -1209,6 +1372,7 @@ static int direct_translate(Bitu left) {
 		}
 		return 0;
 	}
+	if (op>=0x190 && op<=0x19F) return direct_set(rm);
 	return 0;
 }
 
@@ -1237,9 +1401,15 @@ static int dyn_direct(Bitu left) {
 				if (done) return done;
 			}
 			ins.modrm = ins.modrm && known;
+#ifdef DRC_BLOCK_LOG
+			if (drc_block_log) fprintf(drc_block_log,"%s %u %x %x %x\n",direct_keeps_flags() ? "K" : "G",(unsigned)drc_blocks,(unsigned)ins.op,(unsigned)(ins.modrm ? ins.reg : 0),(unsigned)decode.code);
+#endif
 			if (direct_keeps_flags()) return 0;
 		}
 	}
+#ifdef DRC_BLOCK_LOG
+	if (drc_block_log && ((ins.op>=0x70 && ins.op<=0x7F) || ins.op>=0x180)) fprintf(drc_block_log,"J %u %x %x %x\n",(unsigned)drc_blocks,(unsigned)ins.op,(unsigned)(dyn_flags.state*256+dyn_flags.kind),(unsigned)decode.code);
+#endif
 	direct_flags_to_memory();
 	return 0;
 }

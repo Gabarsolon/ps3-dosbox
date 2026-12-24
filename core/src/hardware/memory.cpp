@@ -427,7 +427,14 @@ void MEM_A20_Enable(bool enabled) {
 	MEM_UpdateLinear();
 }
 
+#if (C_DYNREC)
+void CPU_Core_Dynrec_LayoutChanged(void);
+#endif
+
 void MEM_UpdateLinear(void) {
+#if (C_DYNREC)
+	CPU_Core_Dynrec_LayoutChanged();
+#endif
 	mem_linear_base=MemBase+0x100000;
 	// 3: the last bytes of a dword
 	mem_linear_limit=(memory.a20.enabled && !PAGING_Enabled() && memory.pages>0x100) ? (Bit32u)((memory.pages-0x100)*4096-3) : 0;

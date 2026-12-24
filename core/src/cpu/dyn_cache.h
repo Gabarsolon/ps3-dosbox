@@ -466,8 +466,23 @@ static CacheBlockDynRec * cache_getblock(void) {
 	return ret;
 }
 
+#if defined(C_TARGETCPU) && (C_TARGETCPU == PPC64BE)
+// Targets of return instructions in flat programs without paging, by eip.
+// An entry goes with its block, and all of them when the memory layout changes.
+#define NEXT_BITS 10
+#define NEXT_BLOCKS (1u<<NEXT_BITS)
+static struct { Bit32u eip,code; } next_blocks[NEXT_BLOCKS] __attribute__((aligned(8)));
+
+static void next_blocks_clear(void) {
+	for (Bitu i=0;i<NEXT_BLOCKS;i++) next_blocks[i].eip=~(Bit32u)i;	// belongs to another entry
+}
+#endif
+
 void CacheBlockDynRec::Clear(void) {
 	Bitu ind;
+#if defined(C_TARGETCPU) && (C_TARGETCPU == PPC64BE)
+	next_blocks[page.start%NEXT_BLOCKS].eip=~(Bit32u)(page.start%NEXT_BLOCKS);
+#endif
 	// check if this is not a cross page block
 	if (hash.index) for (ind=0;ind<2;ind++) {
 		CacheBlockDynRec * fromlink=link[ind].from;

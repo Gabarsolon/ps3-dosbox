@@ -2,17 +2,22 @@
 """Writes a DOS program (nasm source) that runs random x86 instructions and
 saves all registers, flags and touched memory to a file.
 
-  gen_cpu_test.py <seed> <16|32> <output name> [int|string|flow|fpu|mix]
+  gen_cpu_test.py <seed> <16|32|flat> <output name> [int|string|flow|fpu|mix]
 
-16 = real mode, 32 = 32-bit code in protected mode. The same program is run
+16 = real mode, 32 = 32-bit code in protected mode, flat = 32-bit code with
+segments that start at address 0; data and stack are above 1 MB then, like in
+the programs of DOS extenders. The same program is run
 with the interpreter and with the recompiler; the files have to be equal.
 """
 import random
 import sys
 
-seed, bits, name = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+seed, name = int(sys.argv[1]), sys.argv[3]
+flat = sys.argv[2] == "flat"
+bits = 32 if flat else int(sys.argv[2])
+DATA = 0x200000 if flat else 0  # where the data area starts
 kind = sys.argv[4] if len(sys.argv) > 4 else "mix"
-R = random.Random(seed * 1000 + bits)
+R = random.Random(seed * 1000 + bits + flat)
 BLOCKS = int(sys.argv[5]) if len(sys.argv) > 5 else 330
 
 R32 = ["eax", "ebx", "ecx", "edx", "esi", "edi", "ebp"]
@@ -43,11 +48,11 @@ def size():
 
 def mem(avoid=()):
     """Returns (setup lines, address, registers used); addresses stay in 0..4095."""
-    disp = R.randrange(0, 1800)
+    disp = R.randrange(0, 1800) + DATA
     how = R.randrange(8)
     if how == 0:
         return [], "[%d]" % disp, []
-    if how <= 3:
+    if how <= 3 and not flat:
         base, index = R.choice([("bx", "si"), ("bx", "di"), ("bp", "si"), ("bp", "di"),
                                 ("si", None), ("di", None), ("bx", None), ("bp", None)])
         lines = ["mov %s,%d" % (base, R.randrange(0, 1000))]
@@ -62,8 +67,12 @@ def mem(avoid=()):
         return lines, a, [base, index]
     base = R.choice(R32)
     lines = ["mov %s,%d" % (base, R.randrange(0, 600))]
+    if flat and R.random() < 0.6:
+        # the base holds the address
+        lines = ["mov %s,%d" % (base, DATA + R.randrange(0, 600))]
+        disp -= DATA
     if R.random() < 0.4:
-        return lines, "[ds:%s%+d]" % (base, R.choice([disp, disp & 0x7F])), [base]
+        return lines, "[ds:%s%+d]" % (base, R.choice([disp, disp & 0x7F | disp & DATA])), [base]
     index = R.choice([r for r in R32 if r != base])
     scale = R.choice([1, 2, 4, 8])
     lines.append("mov %s,%d" % (index, R.randrange(0, 1000 // scale)))
@@ -188,12 +197,12 @@ def i_mov():
         return [R.choice(["cbw", "cwde", "cwd", "cdq", "lahf", "sahf", "cmc", "stc", "clc", "nop"])]
     if k == 8:
         acc = {8: "al", 16: "ax", 32: "eax"}[sz]
-        off = R.randrange(0, 4000)
+        off = R.randrange(0, 4000) + DATA
         return [R.choice(["mov %s,[%d]" % (acc, off), "mov [%d],%s" % (off, acc)])]
     if k == 9:
         l, d = rm(8)
         return l + ["set%s %s" % (R.choice(CC), d)]
-    return ["mov bx,%d" % R.randrange(0, 3000), "xlatb"] if bits == 16 else ["mov ebx,%d" % R.randrange(0, 3000), "xlatb"]
+    return ["mov bx,%d" % R.randrange(0, 3000), "xlatb"] if bits == 16 else ["mov ebx,%d" % (R.randrange(0, 3000) + DATA), "xlatb"]
 
 
 def i_bits():
@@ -237,10 +246,15 @@ def i_stack():
     if k == 5:
         return ["pusha", "popa"] if bits == 16 else ["pushad", "popad"]
     if k == 6:
-        return ["enter %d,%d" % (R.randrange(0, 32), R.choice([0, 0, 1])), "leave"]
+        return ["enter %d,%d" % (R.randrange(0, 32), 0 if flat else R.choice([0, 0, 1])), "leave"]
     if k == 7:
         return ["push ds", "pop es"]
     return ["pushf", "popf"] if bits == 16 else ["pushfd", "popfd"]
+
+
+def base(reg):
+    """the code does not start at address 0 of its segment"""
+    return ["add %s,[gs:realbase]" % reg] if flat else []
 
 
 def i_flow():
@@ -262,11 +276,11 @@ def i_flow():
         return call + (["add esp,4"] if body[-1] == "ret" else [])
     if k == 5:
         r = "bx" if bits == 16 else "ebx"
-        return ["mov %s,%s" % (r, l), "jmp " + r, "inc eax", l + ":"]
+        return ["mov %s,%s" % (r, l)] + base(r) + ["jmp " + r, "inc eax", l + ":"]
     if k == 6:
         l2 = new_label()
         r = "si" if bits == 16 else "esi"
-        return ["mov %s,%s" % (r, l), "call " + r, "jmp " + l2, l + ":", "xor edx,%d" % imm(), "ret", l2 + ":"]
+        return ["mov %s,%s" % (r, l)] + base(r) + ["call " + r, "jmp " + l2, l + ":", "xor edx,%d" % imm(), "ret", l2 + ":"]
     if k == 7:
         return ["%s %s" % ("jcxz" if R.random() < 0.5 else "jecxz", l), "inc edx", l + ":"]
     # self modifying: change the constant of the following instruction
@@ -280,7 +294,7 @@ def i_string():
     r = ["cx", "si", "di"] if bits == 16 else ["ecx", "esi", "edi"]
     n = R.randrange(0, 40)
     back = R.random() < 0.4
-    si, di = R.randrange(200, 3000), R.randrange(200, 3000)
+    si, di = R.randrange(200, 3000) + DATA, R.randrange(200, 3000) + DATA
     rep = R.choice(["", "rep "]) if op in ("movs", "stos", "lods") else R.choice(["", "repe ", "repne "])
     return ["mov %s,%d" % (r[0], n), "mov %s,%d" % (r[1], si), "mov %s,%d" % (r[2], di),
             "std" if back else "cld", rep + op + sz, "cld"]
@@ -329,12 +343,18 @@ def i_fpu():
     return lines
 
 
+def i_fpu_moved():
+    return [x.replace("]", "+%d]" % DATA) for x in i_fpu()]
+
+
 SETS = {
     "int": [i_alu] * 6 + [i_unary] * 2 + [i_shift] * 4 + [i_dshift] + [i_mul] * 2 + [i_div] + [i_mov] * 6 + [i_bits] * 2 + [i_bcd],
     "string": [i_string] * 4 + [i_mov, i_alu],
     "flow": [i_flow] * 5 + [i_stack] * 3 + [i_alu, i_mov],
     "fpu": [i_fpu] * 3 + [i_alu],
 }
+if flat:
+    SETS["fpu"] = [i_fpu_moved] * 3 + [i_alu]
 SETS["mix"] = SETS["int"] + SETS["string"] + SETS["flow"] + SETS["fpu"]
 
 p = print
@@ -384,6 +404,7 @@ else:
   mov [cs:%1+4],al
   pop eax
   %endmacro
+  mov [cs:realbase],eax
   setbase d_code32
   setbase d_code16
   setbase d_self
@@ -433,6 +454,51 @@ real:
   jmp finish
 bits 32
 tests:""")
+if flat:
+    # from here on the segments start at 0; the results still go to the old data area
+    p("""  pushad
+  in al,92h
+  or al,2
+  out 92h,al
+  mov ax,40h
+  mov ds,ax
+  mov es,ax
+  xor esi,esi
+  mov edi,200000h
+  mov ecx,1040h/4
+  cld
+  fs rep movsd
+  popad
+  mov [gs:savedesp],esp
+  mov ax,ss
+  mov ss,[gs:flatdata]
+  mov esp,230000h
+  push eax
+  mov eax,flatcode
+  add eax,[gs:realbase]
+  push dword 38h
+  push eax
+  retf
+flatcode:
+  call flattests
+  mov esi,200000h
+  xor edi,edi
+  mov ecx,2000h/4
+  mov ax,10h
+  mov es,ax
+  cld
+  rep movsd
+  pop eax
+  mov ss,ax
+  mov esp,[gs:savedesp]
+  mov ax,10h
+  mov ds,ax
+  jmp 08h:flatdone
+flatdone:
+  ret
+savedesp dd 0
+flatdata dw 40h
+flattests:""")
 for b in range(BLOCKS):
     p("; block %d" % b)
     for r in R32:
@@ -485,6 +551,7 @@ filename db "%s.OUT",0
 dataseg dw 0
 outptr dw 0
 realcs dw 0
+realbase dd 0
 savesp dw 0
 align 4
 constants:
@@ -506,5 +573,7 @@ d_stack: dw 0FFFFh,0
   db 0,92h,0CFh,0
 d_real: dw 0FFFFh,0
   db 0,92h,0,0
-gdtr: dw 55
+  dq 00CF9A000000FFFFh
+  dq 00CF92000000FFFFh
+gdtr: dw 71
   dd 0""")

@@ -53,7 +53,7 @@ static int dynrec_keeps(void* func) {
 }
 
 /*
-	The block is translated for a flat 32-bit program: DS, SS and the stack
+	The block is translated for a flat 32-bit program: CS, DS, SS and the stack
 	pointer can reach all memory and start at 0. An instruction that loads DS or
 	SS ends such a block, and nobody else jumps into it.
 */
@@ -61,7 +61,7 @@ static bool dyn_flat;
 static bool dyn_linear;	// most reads are from memory above 1 MB
 
 static bool dyn_is_flat(void) {
-	return cpu.code.big && !SegPhys(ds) && !SegPhys(ss) && cpu.stack.mask==0xFFFFFFFF;
+	return cpu.code.big && !SegPhys(cs) && !SegPhys(ds) && !SegPhys(ss) && cpu.stack.mask==0xFFFFFFFF;
 }
 
 /*
@@ -69,7 +69,7 @@ static bool dyn_is_flat(void) {
 	cases (page without host memory, access across a page border) are handled
 	by the C functions, called from code at the end of the block.
 */
-enum SlowKind { SLOW_READ, SLOW_WRITE, SLOW_PUSH, SLOW_POP, SLOW_LINEAR };
+enum SlowKind { SLOW_READ, SLOW_WRITE, SLOW_PUSH, SLOW_POP, SLOW_PUSHA, SLOW_POPA, SLOW_LINEAR };
 static struct {
 	SlowKind kind;
 	const Bit8u* branches[2];
@@ -232,15 +232,17 @@ static void dyn_fill_slow_paths(void) {
 			for (const Bit8u* b : slow_paths[slow_paths_used].branches) if (b) ((Bit16u*)b)[1] = (Bit16u)(cache.pos-b);
 			slow.kind = SLOW_READ;
 		}
-		mir_store(mir_dirty & (slow.kind==SLOW_PUSH || slow.kind==SLOW_POP ? MIR_MEMORY : 1u<<MIR_CYCLES));
-		if (slow.kind==SLOW_PUSH || slow.kind==SLOW_POP) gen_call_stub(flags_store_addr);
-		if (slow.kind==SLOW_PUSH || slow.kind==SLOW_POP) {
+		const bool all = slow.kind>=SLOW_PUSH && slow.kind<=SLOW_POPA;
+		mir_store(mir_dirty & (all ? MIR_MEMORY : 1u<<MIR_CYCLES));
+		if (all) {
+			gen_call_stub(flags_store_addr);
 			// these may run a page fault handler: load all registers again
 			const bool dword = slow.size==4;
 			if (slow.kind==SLOW_PUSH) {
 				if (!dword) gen_extend_word(false, FC_OP1);
 				gen_call_code(dword ? (void*)&dynrec_push_dword : (void*)&dynrec_push_word);
-			} else gen_call_code(dword ? (void*)&dynrec_pop_dword : (void*)&dynrec_pop_word);
+			} else if (slow.kind==SLOW_POP) gen_call_code(dword ? (void*)&dynrec_pop_dword : (void*)&dynrec_pop_word);
+			else gen_call_code(slow.kind==SLOW_PUSHA ? (void*)&dynrec_pusha_dword : (void*)&dynrec_popa_dword);
 			cache_addd(0x48000001 | ((mir_reload_addr-ppc_addr32(cache.pos)) & 0x03FFFFFC)); // bl reload
 		} else {
 			const bool read = slow.kind==SLOW_READ;
@@ -355,11 +357,31 @@ static Bitu dynrec_next_block(Bit32u eip) {
 	if (!(handler->flags & (cpu.code.big ? PFLAG_HASCODE32 : PFLAG_HASCODE16))) return 0;
 	CacheBlockDynRec * block = handler->FindCacheBlock(ip & 4095);
 	if (!block || (block->flat && !dyn_is_flat())) return 0;
+	if (block->flat && mem_linear_limit) {
+		// remember it for the code that dyn_return_indirect() makes
+		auto& entry = next_blocks[eip%NEXT_BLOCKS];
+		entry.eip = eip;
+		entry.code = ppc_addr32(block->cache.start);
+	}
 	return (Bitu)block->cache.start;
 }
 
 static void dyn_return_indirect(void) {
 	dyn_settle_flags();
+	if (dyn_flat && mir_valid==MIR_ALL) {
+		const HostReg eip = HOST_MIR(MIR_EIP);
+		const Bit32u table = ppc_addr32(&next_blocks[0]);
+		RLW_OP(21, eip, HOST_R9, 3, 31-3-(NEXT_BITS-1), 28, 0);         // r9 = eip%NEXT_BLOCKS*8
+		IMM_OP(15, HOST_R9, HOST_R9, (table+0x8000u)>>16);              // addis r9,r9,table@ha
+		IMM_OP(32, HOST_R0, HOST_R9, table);                            // lwz r0,table@l(r9)
+		IMM_OP(32, HOST_R9, HOST_R9, table+4);                          // lwz r9,table+4@l(r9)
+		EXT_OP(0, HOST_R0, eip, 32, 0);                                 // cmplw r0,eip
+		const Bit8u* other = cache.pos;
+		IMM_OP(16, 6, 2, 0);                                            // bne- other
+		EXT_OP(HOST_R9, 9, 0, 467, 0);                                  // mtctr r9
+		cache_addd(PPC_BCTR);
+		((Bit16u*)other)[1] = (Bit16u)(cache.pos-other);
+	}
 	mir_read(FC_OP1, MIR_EIP, 0, 4);
 	gen_call_code((void*)&dynrec_next_block);
 	IMM_OP(11, 0, FC_RETOP, 0);                                         // cmpwi r3,0
@@ -402,8 +424,8 @@ static FlagsNeeded dyn_scan_flags(PhysPt p,PhysPt end,Bitu &used) {
 		if (b==0x0F) {
 			if (p>=end) goto done;
 			b2 = mem_readb(p++);
-			if (b2==0xA4 || b2==0xAC) imm = 1; // double shifts can keep the flags
-			else if (b2!=0xB6 && b2!=0xB7 && b2!=0xBE && b2!=0xBF && b2!=0xAF) goto done;
+			if (b2==0xA4 || b2==0xAC || b2==0xBA) imm = 1; // double shifts can keep the flags, bit tests keep some
+			else if (b2!=0xA5 && b2!=0xAD && b2!=0xA3 && b2!=0xAB && b2!=0xB3 && b2!=0xBB && b2!=0xB6 && b2!=0xB7 && b2!=0xBE && b2!=0xBF && b2!=0xAF) goto done;
 			modrm = true;
 		} else if (b<0x40) {
 			if ((b&7)>5 || (b>>3)==2 || (b>>3)==3) goto done;	// adc and sbb read the carry
@@ -413,6 +435,7 @@ static FlagsNeeded dyn_scan_flags(PhysPt p,PhysPt end,Bitu &used) {
 			needed = FLAGS_CARRY;
 		} else if (b<0x60) { // push, pop
 		} else switch (b) {
+		case 0x60: case 0x61: break;
 		case 0x68: imm = op32?4:2; break;
 		case 0x6A: imm = 1; break;
 		case 0x80: case 0x81: case 0x83: case 0xF6: case 0xF7: case 0xC0: case 0xC1:
