@@ -19,23 +19,28 @@ DOSBox's `dynrec` core turns blocks of x86 code into calls and short instruction
 | Register | Use |
 |---|---|
 | r3-r10 | parameters, results, temporary values |
-| r14-r21 | eax to edi; memory always has the same value |
+| r14-r21 | eax to edi; written to memory only when other code needs them |
 | r22 / r23 | eip / remaining cycles |
-| r24 / r25 | operands or result of the last add, sub, cmp or logic instruction |
-| r26 | result of the last inc or dec; value kept across the carry flag call in ADC and SBB |
-| r27 | current block |
-| r28 / r30 / r31 | FPU state / segment registers / x86 registers |
+| r24 / r25 / r26 | operands and result of the last instruction that set flags |
+| r27 | host address of the guest memory at 1 MB |
+| r28 | type of the flags in r24 to r26; 0 = the flags are in memory |
 | r29 | address of the current memory operand |
+| r30 | size of the memory that can be read without the page table; 0 while paging is on or A20 is off |
+| r31 | x86 registers; the segment registers are reached from here too |
 
 ## What makes the code fast
 
-- x86 registers stay in PowerPC registers. Writes also go to memory, so C functions need no preparation; a function that changes registers makes the copies invalid.
-- Memory accesses, push and pop use the page table directly. Only pages with a handler and accesses across a page end call a function; that code is outside the main path.
-- The common instructions store their lazy flags in place, and compare plus conditional jump become one PowerPC compare and branch.
-- At the end of a block the first instructions of both ways are examined. Flags that are overwritten there are not stored, or only on the way that needs them. The examined bytes behind the block count as part of the block, so changing them discards it.
-- Blocks jump to each other directly. `PatchLink()` changes the jump when a link is made or removed. RET and indirect jumps look up the next block without leaving the generated code.
+- The common instructions are translated in `ppc64be_direct.h`. They work on the PowerPC registers above and call no function. The rest goes through the decoder of DOSBox.
+- Changed x86 registers are written to memory before C functions, exceptions and the end of a run of blocks, not after each instruction.
+- Flags stay in registers, also from one block to the next. The translator looks ahead: flags that are overwritten before use are not kept, and compare plus conditional jump become one PowerPC compare and branch.
+- Programs of DOS extenders use segments that start at address 0. Their blocks are marked as flat: no segment base is added, and reads above 1 MB skip the page table. An instruction that loads DS or SS ends such a block, and the core translates again when the segments are different.
+- Other memory accesses, push and pop use the page table directly. Only pages with a handler and accesses across a page end call a function; that code is outside the main path.
+- The examined bytes behind a block count as part of the block, so changing them discards it.
+- Blocks jump to each other directly. `PatchLink()` changes the jump when a link is made or removed. RET and indirect jumps in flat programs find the next block in a small table.
 
-What is left in a 3D game (Network Q RAC Rally, qemu profile): 55 % generated code, 4 % flags for rotate instructions, 3 % the lookup after RET. FPU code without calls would not help this game.
+In the rally game this takes about 4.4 PowerPC instructions per DOS instruction (counted in qemu before the last additions).
+
+SETcc no longer leaves the generated code, so interrupts come at slightly different times than in 0.2.0. Pictures of a test run can therefore differ from that version. With the old timing imitated, all compared pictures were the same.
 
 ## Automatic cycles
 

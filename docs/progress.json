@@ -1,6 +1,6 @@
 {
-  "updated": "2026-12-24",
-  "note": "0.2.0 runs on a real console: a 3D rally race keeps full speed at about 74000 cycles, 0.1.1 reached about 28000.",
+  "updated": "2026-12-25",
+  "note": "0.3.0 on a real console: the 3D rally race shows 39 new pictures per second at about 164000 cycles and full speed, 0.2.0 reached about 74000 cycles.",
   "stages": [
     {
       "name": "64-bit PowerPC recompiler, tested against the interpreter",
@@ -25,7 +25,7 @@
     {
       "name": "Speed work after console measurements",
       "weight": 15,
-      "done": 90.0
+      "done": 100
     }
   ]
 }

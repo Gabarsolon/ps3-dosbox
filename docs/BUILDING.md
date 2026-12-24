@@ -22,7 +22,7 @@ bash tests/ppc64-linux/build.sh host
 bash tests/ppc64-linux/run_cpu_tests.sh 1 40
 ```
 
-The last command writes 320 random DOS programs (seeds 1 to 40), runs each one with the interpreter and the recompiler on emulated big-endian PowerPC64 and with the interpreter on the PC, and compares registers, flags and memory. `tests/ppc64-linux/show_diff.py` prints the first blocks that differ.
+The last command writes 480 random DOS programs (seeds 1 to 40; 16-bit, 32-bit and flat 32-bit), runs each one with the interpreter and the recompiler on emulated big-endian PowerPC64 and with the interpreter on the PC, and compares registers, flags and memory. `tests/ppc64-linux/show_diff.py` prints the first blocks that differ.
 
 Differences between `normal` and `host` in FPU programs can be the sign of a NaN, which the two CPUs choose differently.
 

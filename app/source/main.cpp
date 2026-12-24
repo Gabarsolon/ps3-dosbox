@@ -153,9 +153,11 @@ extern bool (*ps3_draw_wanted)(void);
 extern bool (*ps3_draw)(const uint8_t* const* lines, unsigned width, unsigned height, bool twice, const uint32_t* palette);
 static bool spe_drawing;
 static struct { const uint8_t* lines[768]; unsigned width, height; const uint32_t* palette; } drawn;
+static int new_pictures;	// of the game, only counted while a test runs
 static bool draw_wanted(void) {
-	drawn.height = 0;
-	return spe_drawing && !show_status && !VKBD_Visible() && sysGetSystemTime() >= message_until;
+	const bool wanted = spe_drawing && !show_status && !VKBD_Visible() && sysGetSystemTime() >= message_until;
+	if (!wanted) drawn.height = 0;
+	return wanted;
 }
 static bool draw_picture(const uint8_t* const* lines, unsigned width, unsigned height, bool twice, const uint32_t* palette) {
 	const uint64_t start = sysGetSystemTime();
@@ -167,6 +169,15 @@ static bool draw_picture(const uint8_t* const* lines, unsigned width, unsigned h
 		drawn.width = width;
 		drawn.height = height;
 		drawn.palette = palette;
+		// some lines are enough to see whether the picture is new
+		static uint32_t last;
+		uint32_t hash = 2166136261u;
+		for (unsigned y = 0; y < height; y += 8) {
+			const uint32_t* row = (const uint32_t*)lines[y];
+			for (unsigned x = 0; x < width / 4; x++) hash = (hash ^ row[x]) * 16777619u;
+		}
+		if (hash != last) new_pictures++;
+		last = hash;
 	}
 	return ok;
 }
@@ -281,21 +292,22 @@ static void run_script(void) {
 	uint64_t cpu0 = 0, draw0 = 0, mix0 = 0;
 	double cycles = 0;
 	int first = 0;
+	new_pictures = 0;
 	for (int n = 0; n <= script.frames && app_running() && !finished; n++) {
 		const char* mark = n == script.frames ? "end" : script.mark(n);
 		if (mark && n) {
 			const uint64_t now = sysGetSystemTime();
 			const double all = now - start;
 			log_line("test %s: frames %d-%d, %.2f s, %.1f%% speed, slowest frame %.1f ms, cpu %.1f%%, picture %.1f%%, "
-				"drawing %.1f%%, mixing %.1f%%, %.0f cycles/ms, hash %08x", mark, first, n, all / 1e6, (n - first) / 60. / all * 1e8, slowest / 1000.,
+				"drawing %.1f%%, mixing %.1f%%, %.0f cycles/ms, %.1f new pictures/s, hash %08x", mark, first, n, all / 1e6, (n - first) / 60. / all * 1e8, slowest / 1000.,
 				(ps3_time_cpu - cpu0) / ticks / all * 100, video_time / all * 100, (ps3_time_draw - draw0) / ticks / all * 100,
 				(ps3_time_mix - mix0) / ticks / all * 100, cycles / (n - first),
-				picture_hash());
+				new_pictures / all * 1e6, picture_hash());
 			first = n;
 			start = sysGetSystemTime();
 			slowest = video_time = 0;
 			cpu0 = ps3_time_cpu; draw0 = ps3_time_draw; mix0 = ps3_time_mix;
-			cycles = 0;
+			cycles = new_pictures = 0;
 		}
 		if (n == script.frames) break;
 		script_frame = n;

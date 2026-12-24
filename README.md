@@ -9,9 +9,9 @@ The older PS3 port, DoPsBox (2011), has only the interpreter and gets slow above
 <!-- progress:start -->
 ## Progress
 
-![Project progress 90%](docs/progress.svg)
+![Project progress 92%](docs/progress.svg)
 
-**Overall: about 90%** (effort-weighted estimate; the real risk is not evenly spread).
+**Overall: about 92%** (effort-weighted estimate; the real risk is not evenly spread).
 
 | Stage | Weight | Done |
 |---|---:|---|
@@ -19,16 +19,16 @@ The older PS3 port, DoPsBox (2011), has only the interpreter and gets slow above
 | PS3 application (video, sound, input, file list) | 25% | `████████░░` 75.0% |
 | Package build and checks | 5% | `██████████` 100% |
 | Recompiler runs on a real console | 20% | `██████████` 100% |
-| Speed work after console measurements | 15% | `█████████░` 90.0% |
+| Speed work after console measurements | 15% | `██████████` 100% |
 
-_Last update: 2026-12-24. 0.2.0 runs on a real console: a 3D rally race keeps full speed at about 74000 cycles, 0.1.1 reached about 28000._
+_Last update: 2026-12-25. 0.3.0 on a real console: the 3D rally race shows 39 new pictures per second at about 164000 cycles and full speed, 0.2.0 reached about 74000 cycles._
 <!-- progress:end -->
 
 ## What is tested
 
 | What | Result | Label |
 |---|---|---|
-| Recompiler against interpreter, more than 1500 random programs (16-bit, 32-bit protected mode, strings, jumps, self-modifying code, FPU) on emulated big-endian PowerPC64 | no differences | PROVEN (PC, qemu) |
+| Recompiler against interpreter, more than 2000 random programs (16-bit, 32-bit protected mode, flat 32-bit programs, strings, jumps, self-modifying code, FPU) on emulated big-endian PowerPC64 | no differences, except for the sign of a NaN in FPU programs, which the PC sets differently | PROVEN (PC, qemu) |
 | A 3D rally game, 4900 frames | same pictures with and without the newest optimisations | PROVEN (PC, qemu) |
 | File list, picture scaling, DOS prompt, drawing on an SPE | works | PROVEN (RPCS3) |
 | Generated code on a real console | works | PROVEN (CECH-25xx, Evilnat 4.93) |
@@ -36,6 +36,8 @@ _Last update: 2026-12-24. 0.2.0 runs on a real console: a 3D rally race keeps fu
 | The same race on the console at fixed 50000 cycles, before and after SPE drawing and flag skipping | 128 % to 165 % speed | PROVEN (console) |
 | 0.2.0 with automatic cycles on the console | race 100 % speed at about 74000 cycles, menus 92 to 96 %, returns to the XMB | PROVEN (console) |
 | New pictures per second while driving, by cycles per ms: 75000 / 100000 / 115000 / 160000 | about 20 / 29 / 34 / 49 | PROVEN (PC), INFERRED for the console |
+| 0.3.0 at fixed 115000 cycles on the console | race about 170 % speed | PROVEN (console) |
+| 0.3.0 with automatic cycles on the console, 640x480, game settings unchanged | race 100 % speed at about 164000 cycles, 39 new pictures per second over 8 seconds; menus 94 % | PROVEN (console) |
 | Sound, keyboard and mouse | not checked by a person | UNKNOWN |
 
 ## Install

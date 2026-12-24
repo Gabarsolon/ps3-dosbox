@@ -16,7 +16,7 @@ Goal: DOS games on the PS3 at a good speed, with the recompiler. Owner: Gabarsol
 ## Work flow
 
 1. Change the backend or the core.
-2. Build and run the recompiler tests (`docs/BUILDING.md`), with seeds that were not used before (1 to 254 are used). For changes in the backend also run some programs in RPCS3.
+2. Build and run the recompiler tests (`docs/BUILDING.md`), with seeds that were not used before (1 to 362 are used). For changes in the backend also run some programs in RPCS3.
 3. Build the package with `tools/build_ps3_app.py`.
 4. After a milestone: `python -I tools/update_progress.py --note "..." --set "<stage>=<percent>"`.
 
