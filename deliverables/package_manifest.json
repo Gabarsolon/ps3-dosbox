@@ -2,11 +2,11 @@
   "title": "PS3 DOSBox",
   "app_id": "PS3DOSBOX",
   "content_id": "UP0001-PS3DOSBOX_00-PS3DOSBOX0000001",
-  "version": "0.2.0",
-  "app_ver": "00.20",
+  "version": "0.3.0",
+  "app_ver": "00.30",
   "package": "PS3-DOSBox.pkg",
-  "size_bytes": 1976736,
-  "sha256": "4f1764520469d57d32443b5b79a1e5cd63c2c0000654c8a47d8c4f6a5ce13c17",
+  "size_bytes": 2001248,
+  "sha256": "2b01cf282400abfc5e19168b2f1f8845eafb8ed84ed31c117c2b00810eb90dbb",
   "files": [
     {
       "file": "ICON0.PNG",
@@ -16,12 +16,12 @@
     {
       "file": "PARAM.SFO",
       "bytes": 1040,
-      "sha256": "37de98ea6f9748a64c45a951927b4221b8a24e00a6cc1e4de8772e5a5efd1426"
+      "sha256": "5dff7780fe66e8a481a097abc7d52f1a866addebd2a7d0ec24607d17dfed07d7"
     },
     {
       "file": "USRDIR/EBOOT.BIN",
-      "bytes": 1939568,
-      "sha256": "0a721f6ed92795f6b141879d49f96873744089a170f0f614280487309c50a242"
+      "bytes": 1964080,
+      "sha256": "0c7c4a5d46c80e151fc789ae9b106f6e622078035876fd197f1932c3340a2f4f"
     },
     {
       "file": "USRDIR/LICENSE.txt",
