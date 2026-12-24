@@ -42,7 +42,7 @@ if(AUTOTEST)
 endif()
 ps3_add_spu_image(ps3-dosbox NAME ps3dosbox_draw SOURCES spu/draw.c LIBS sputhread)
 target_link_options(ps3-dosbox PRIVATE "SHELL:-T ${CMAKE_CURRENT_SOURCE_DIR}/codecache.ld" "SHELL:-T lv2.ld"
-	"LINKER:--wrap=time,--wrap=gettimeofday" "LINKER:-Map=${CMAKE_CURRENT_BINARY_DIR}/ps3-dosbox.map")
+	"LINKER:--wrap=time,--wrap=gettimeofday,--wrap=ftime" "LINKER:-Map=${CMAKE_CURRENT_BINARY_DIR}/ps3-dosbox.map")
 target_link_libraries(ps3-dosbox PRIVATE rsx gcm_cmd gcm_sys audio io sysutil sysmodule sysfs rt lv2 m)
 
 ps3_add_self(ps3-dosbox OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/out")

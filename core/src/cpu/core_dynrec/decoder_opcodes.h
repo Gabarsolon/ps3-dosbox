@@ -47,6 +47,18 @@ static void dyn_call_pop_dword(void);
 static const Bit8u* dyn_fused_branch(BranchTypes btype);
 #endif
 
+#ifdef DRC_FLAGS_LOOKAHEAD
+// Which flags the code behind a jump needs. The jump has two ways: 0 is the
+// next instruction, 1 is the target.
+enum FlagsNeeded { FLAGS_NONE, FLAGS_CARRY, FLAGS_ALL };
+static FlagsNeeded dyn_flags_needed_next(void);
+static FlagsNeeded dyn_flags_needed_at(Bits eip_change);
+// drop flags nobody needs; the ones that only one way needs are made there by
+// dyn_make_exit_flags()
+static void dyn_plan_exit_flags(FlagsNeeded way0,FlagsNeeded way1,bool can_make);
+static void dyn_make_exit_flags(Bitu way);
+#endif
+
 static void dyn_dop_ebgb(DualOps op) {
 	dyn_get_modrm();
 	if (decode.modrm.mod<3) {
@@ -1119,6 +1131,10 @@ static void dyn_sahf(void) {
 
 
 static void dyn_exit_link(Bits eip_change) {
+#ifdef DRC_FLAGS_LOOKAHEAD
+	const FlagsNeeded needed=dyn_flags_needed_at((Bits)(decode.code-decode.code_start)+eip_change);
+	dyn_plan_exit_flags(needed,needed,false);
+#endif
 	gen_add_direct_word(&reg_eip,(decode.code-decode.code_start)+eip_change,decode.big_op);
 	dyn_reduce_cycles();
 	gen_jmp_ptr(&decode.block->link[0].to,offsetof(CacheBlockDynRec,cache.start));
@@ -1134,17 +1150,30 @@ static void dyn_branched_exit(BranchTypes btype,Bit32s eip_add) {
 #ifdef DRC_FUSED_FLAGS
 	data=dyn_fused_branch(btype);
 #endif
+#ifdef DRC_FLAGS_LOOKAHEAD
+	const bool fused=data!=0;
+	if (fused) {
+		const FlagsNeeded at_target=dyn_flags_needed_at((Bits)eip_base+eip_add);
+		dyn_plan_exit_flags(dyn_flags_needed_next(),at_target,true);
+	}
+#endif
 	if (!data) {
 		dyn_branchflag_to_reg(btype);
 		data=gen_create_branch_on_nonzero(FC_RETOP,true);
 	}
 
  	// Branch not taken
+#ifdef DRC_FLAGS_LOOKAHEAD
+	if (fused) dyn_make_exit_flags(0);
+#endif
 	gen_add_direct_word(&reg_eip,eip_base,decode.big_op);
  	gen_jmp_ptr(&decode.block->link[0].to,offsetof(CacheBlockDynRec,cache.start));
  	gen_fill_branch(data);
 
  	// Branch taken
+#ifdef DRC_FLAGS_LOOKAHEAD
+	if (fused) dyn_make_exit_flags(1);
+#endif
 	gen_add_direct_word(&reg_eip,eip_base+eip_add,decode.big_op);
  	gen_jmp_ptr(&decode.block->link[1].to,offsetof(CacheBlockDynRec,cache.start));
  	dyn_closeblock();
@@ -1172,10 +1201,12 @@ static void dyn_loop(LoopTypes type) {
 	const Bit8u* branch2=0;
 	switch (type) {
 	case LOOP_E:
+		AcquireFlags(FLAG_ZF);
 		dyn_branchflag_to_reg(BR_NZ);
 		branch1=gen_create_branch_on_nonzero(FC_RETOP,true);
 		break;
 	case LOOP_NE:
+		AcquireFlags(FLAG_ZF);
 		dyn_branchflag_to_reg(BR_Z);
 		branch1=gen_create_branch_on_nonzero(FC_RETOP,true);
 		break;
@@ -1194,6 +1225,12 @@ static void dyn_loop(LoopTypes type) {
 		branch2=gen_create_branch_on_nonzero(FC_OP1,decode.big_addr);
 		break;
 	}
+#ifdef DRC_FLAGS_LOOKAHEAD
+	{
+		const FlagsNeeded at_target=dyn_flags_needed_at((Bits)eip_base+eip_add);
+		dyn_plan_exit_flags(dyn_flags_needed_next(),at_target,false);
+	}
+#endif
 	gen_add_direct_word(&reg_eip,eip_base+eip_add,true);
 	gen_jmp_ptr(&decode.block->link[0].to,offsetof(CacheBlockDynRec,cache.start));
 	if (branch1) {

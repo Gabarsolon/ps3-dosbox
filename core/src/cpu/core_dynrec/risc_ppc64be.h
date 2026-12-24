@@ -59,6 +59,8 @@
 #define DRC_NEXT_BLOCK
 // jumps and setcc compare the operands of the last instruction directly
 #define DRC_FUSED_FLAGS
+// look at the code behind a jump: are the flags needed there?
+#define DRC_FLAGS_LOOKAHEAD
 
 // immediates in guest memory are little endian, the host is not
 #define DRC_GUEST_IMM_SWAPPED
@@ -82,7 +84,7 @@ typedef Bit8u HostReg;
 // r14-r23 mirror emulated registers, see mir_find()
 #define HOST_R24 24 // first operand or result of the last flag instruction
 #define HOST_R25 25 // second operand of the last flag instruction
-#define HOST_R26 26 // generic non-volatile (used for inline adc/sbb)
+#define HOST_R26 26 // result of the last inc/dec, also used for inline adc/sbb
 #define HOST_R27 27 // the block that jumped to the default linking code
 #define HOST_R28 28 // points to fpu
 #define HOST_R29 29 // FC_ADDR
@@ -294,7 +296,14 @@ static void mir_write(HostReg src_reg,int i,Bitu ofs,Bitu size) {
 
 // operands of the last flag instruction, for dyn_fused_branch()
 enum { FUSE_NONE, FUSE_SUB, FUSE_ADD, FUSE_LOGIC, FUSE_INCDEC };
-static struct { int kind; Bitu size; } fuse;
+struct FlagSource {
+	int kind;
+	Bitu size,type;
+	const Bit8u* pos;	// of its code
+};
+static FlagSource fuse;
+// the source before the last inc/dec, which keep its carry (if fuse is an inc/dec)
+static FlagSource fuse_carry;
 
 // state at the branches inside a block
 static struct { const Bit8u* pos; Bit32u mir_valid; } mir_branches[8];
@@ -612,11 +621,14 @@ static void INLINE gen_call_function_raw(void * func,bool replaceable=true) {
 	flag_code_type = 0;
 	if (type && gen_flag_code(type)) return;
 	if (type>=t_INCb && type<=t_DECd) {
-		// the call also keeps a copy of the result in r24
+		// keep a copy of the result in r26
 		Bit32u* slot = (Bit32u*)cache.pos;
 		if (do_gen_call(func, slot, true)!=16 || (slot[0]>>26)!=18) E_Exit("DYNREC: function too far away");
-		slot[1] = PPC_EXT(FC_RETOP, HOST_R24, FC_RETOP, 444, 0); // mr r24,r3
+		slot[1] = PPC_EXT(FC_RETOP, HOST_R26, FC_RETOP, 444, 0); // mr r26,r3
 		slot[2] = 0x48000008;                                    // b 8+
+		if (fuse.kind!=FUSE_INCDEC) fuse_carry = fuse;
+		fuse.pos = cache.pos;
+		fuse.type = type;
 		cache.pos += 16;
 		fuse.kind = FUSE_INCDEC;
 		fuse.size = type==t_INCb || type==t_DECb ? 1 : type==t_INCw || type==t_DECw ? 2 : 4;
@@ -906,7 +918,86 @@ static bool gen_flag_code(Bitu type) {
 	for (;used<FLAG_CODE_SIZE;used++) cache_addd(PPC_NOP);
 	fuse.kind = kind;
 	fuse.size = size;
+	fuse.type = type;
+	fuse.pos = start;
 	return true;
+}
+
+// Change code made by gen_flag_code(): do the operation, but only keep the
+// values in r24 and r25 and do not store anything.
+static void gen_fill_flag_code_registers(const FlagSource& source) {
+	Bit32u* op = (Bit32u*)source.pos;
+	Bit32u* const end = op+FLAG_CODE_SIZE;
+	switch (source.kind) {
+	case FUSE_ADD:
+		*op++ = PPC_EXT(FC_OP1, HOST_R25, FC_OP1, 444, 0);     // mr r25,op1
+		*op++ = PPC_EXT(HOST_R24, FC_OP1, FC_OP2, 266, 0);     // add r24,op1,op2
+		*op++ = PPC_EXT(HOST_R24, FC_RETOP, HOST_R24, 444, 0); // mr ret,r24
+		break;
+	case FUSE_SUB:
+		*op++ = PPC_EXT(FC_OP1, HOST_R24, FC_OP1, 444, 0);     // mr r24,op1
+		*op++ = PPC_EXT(FC_OP2, HOST_R25, FC_OP2, 444, 0);     // mr r25,op2
+		*op++ = PPC_EXT(FC_RETOP, FC_OP2, FC_OP1, 40, 0);      // subf
+		break;
+	default:
+		op++;                                                  // the operation stays
+		if (source.type!=t_TESTb && source.type!=t_TESTw && source.type!=t_TESTd) op++;
+		break;
+	}
+	*op = 0x48000000 | (Bit32u)((end-op)*4);                   // b end
+	for (op++;op<end;op++) *op = PPC_NOP;
+}
+
+static void gen_store_flag_type(Bitu type) {
+	IMM_OP(14, HOST_R0, 0, type);                              // li r0,type
+	Bit32s addr = (Bit32s)ppc_addr32(&lflags.type);
+	HostReg ld = gen_addr(addr, HOST_R8);
+	IMM_OP(sizeof(lflags.type)==8 ? 62 : 36, HOST_R0, ld, addr); // std/stw
+}
+
+// Put the carry of an instruction into reg_flags.
+static bool gen_make_carry(const FlagSource& source) {
+	if (source.kind==FUSE_LOGIC) {
+		gen_mov_word_to_reg(FC_OP2, &reg_flags, true);
+		RLW_OP(21, FC_OP2, FC_OP2, 0, 0, 30, 0);               // clear bit 0
+	} else if ((source.kind==FUSE_ADD || source.kind==FUSE_SUB) && source.size==4) {
+		// both times: r24 is below r25
+		RLW_OP(21, HOST_R24, FC_OP1, 0, 0, 31, 0);
+		RLW_OP(21, HOST_R25, FC_OP2, 0, 0, 31, 0);
+		EXT_OP(FC_OP1, FC_OP2, FC_OP1, 40, 0);                 // subf: 64 bits, negative if below
+		cache_addd((30u<<26)|((Bit32u)FC_OP1<<21)|((Bit32u)FC_OP1<<16)|(1u<<11)|(31u<<6)|(1u<<5)); // rldicl op1,op1,1,63
+		gen_mov_word_to_reg(FC_OP2, &reg_flags, true);
+		RLW_OP(20, FC_OP1, FC_OP2, 0, 31, 31, 0);              // rlwimi: bit 0
+	} else return false;
+	gen_mov_word_from_reg(FC_OP2, &reg_flags, true);
+	return true;
+}
+
+// Store the lazy flags of an instruction from the registers.
+static void gen_make_flags(const FlagSource& source) {
+	switch (source.kind) {
+	case FUSE_ADD:
+		EXT_OP(FC_OP2, HOST_R25, HOST_R24, 40, 0);             // subf op2,r25,r24
+		gen_store_flag_value(HOST_R25, lflags.var1, source.size);
+		gen_store_flag_value(FC_OP2, lflags.var2, source.size);
+		gen_store_flag_value(HOST_R24, lflags.res, source.size);
+		break;
+	case FUSE_SUB:
+		EXT_OP(FC_RETOP, HOST_R25, HOST_R24, 40, 0);           // subf ret,r25,r24
+		gen_store_flag_value(HOST_R24, lflags.var1, source.size);
+		gen_store_flag_value(HOST_R25, lflags.var2, source.size);
+		gen_store_flag_value(FC_RETOP, lflags.res, source.size);
+		break;
+	case FUSE_LOGIC:
+		gen_store_flag_value(HOST_R24, lflags.res, source.size);
+		break;
+	case FUSE_INCDEC:
+		IMM_OP(14, FC_OP1, HOST_R26, source.type<=t_INCd ? (Bit32u)-1 : 1); // the value before
+		gen_store_flag_value(FC_OP1, lflags.var1, source.size);
+		gen_store_flag_value(HOST_R26, lflags.res, source.size);
+		break;
+	}
+	gen_store_flag_type(source.type);
 }
 
 #ifdef DRC_FLAGS_INVALIDATION
@@ -973,11 +1064,13 @@ static void gen_fill_function_ptr(const Bit8u * pos,void* fct_ptr,Bitu flags_typ
 		case t_INCw:
 		case t_INCd:
 			*op++ = PPC_IMM(14, FC_RETOP, FC_OP1, 1);          // addi FC_RETOP,FC_OP1,1
+			*op++ = PPC_EXT(FC_RETOP, HOST_R26, FC_RETOP, 444, 0); // mr r26,FC_RETOP
 			break;
 		case t_DECb:
 		case t_DECw:
 		case t_DECd:
 			*op++ = PPC_IMM(14, FC_RETOP, FC_OP1, -1);         // addi FC_RETOP,FC_OP1,-1
+			*op++ = PPC_EXT(FC_RETOP, HOST_R26, FC_RETOP, 444, 0); // mr r26,FC_RETOP
 			break;
 		case t_NEGb:
 		case t_NEGw:

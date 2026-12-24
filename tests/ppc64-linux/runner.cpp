@@ -2,6 +2,7 @@
 // or sound output and stops when the program ends.
 //   runner <core: normal|simple|dynamic> <program> [max frames] [cycles]
 //   runner script <file> [core] [folder for pictures]    see app/source/script.h
+#include <sys/timeb.h>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -41,6 +42,15 @@ extern "C" int __wrap_gettimeofday(struct timeval* tv, void* zone) {
 	if (!(scripted)) return __real_gettimeofday(tv, zone);
 	tv->tv_sec = 850000000 + script_frame / 60;
 	tv->tv_usec = script_frame % 60 * 16666;
+	return 0;
+}
+
+extern "C" int __real_ftime(struct timeb* t);
+extern "C" int __wrap_ftime(struct timeb* t) {		// the BIOS clock
+	if (!scripted) return __real_ftime(t);
+	memset(t, 0, sizeof(*t));
+	t->time = 850000000 + script_frame / 60;
+	t->millitm = script_frame % 60 * 16;
 	return 0;
 }
 

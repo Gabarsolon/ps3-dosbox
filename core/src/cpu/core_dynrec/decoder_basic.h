@@ -1271,6 +1271,17 @@ static void InvalidateFlagsPartially(void* current_simple_function,Bitu flags_ty
 	DRC_NOTE_FLAG_TYPE(flags_type);
 #endif
 #ifdef DRC_FLAGS_INVALIDATION
+#ifdef DRC_FLAGS_LOOKAHEAD
+	// inc/dec directly behind another one: only the last one matters, both
+	// keep the carry of the instruction before
+	if (flags_type>=t_INCb && flags_type<=t_DECd && mf_functions_num) {
+		const Bitu last=mf_functions_num-1;
+		if (mf_functions[last].ftype>=t_INCb && mf_functions[last].ftype<=t_DECd) {
+			gen_fill_function_ptr(mf_functions[last].pos,mf_functions[last].fct_ptr,mf_functions[last].ftype);
+			mf_functions_num--;
+		}
+	}
+#endif
 	mf_functions[mf_functions_num].pos=cache.pos;
 	mf_functions[mf_functions_num].fct_ptr=current_simple_function;
 	mf_functions[mf_functions_num].ftype=flags_type;

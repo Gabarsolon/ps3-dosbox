@@ -18,6 +18,12 @@
 
 
 
+// The carry before inc and dec: mostly from an addition.
+static INLINE void load_cf_quick(void) {
+	if (lflags.type==t_ADDd) SETFLAGBIT(CF,lf_resd<lf_var1d);
+	else LoadCF;
+}
+
 static Bit8u DRC_CALL_CONV dynrec_add_byte(Bit8u op1,Bit8u op2) DRC_FC;
 static Bit8u DRC_CALL_CONV dynrec_add_byte(Bit8u op1,Bit8u op2) {
 	lf_var1b=op1;
@@ -526,7 +532,7 @@ static void dyn_dop_word_gencall(DualOps op,bool dword) {
 
 static Bit8u DRC_CALL_CONV dynrec_inc_byte(Bit8u op) DRC_FC;
 static Bit8u DRC_CALL_CONV dynrec_inc_byte(Bit8u op) {
-	LoadCF;
+	load_cf_quick();
 	lf_var1b=op;
 	lf_resb=lf_var1b+1;
 	lflags.type=t_INCb;
@@ -540,7 +546,7 @@ static Bit8u DRC_CALL_CONV dynrec_inc_byte_simple(Bit8u op) {
 
 static Bit8u DRC_CALL_CONV dynrec_dec_byte(Bit8u op) DRC_FC;
 static Bit8u DRC_CALL_CONV dynrec_dec_byte(Bit8u op) {
-	LoadCF;
+	load_cf_quick();
 	lf_var1b=op;
 	lf_resb=lf_var1b-1;
 	lflags.type=t_DECb;
@@ -572,7 +578,7 @@ static Bit8u DRC_CALL_CONV dynrec_neg_byte_simple(Bit8u op) {
 
 static Bit16u DRC_CALL_CONV dynrec_inc_word(Bit16u op) DRC_FC;
 static Bit16u DRC_CALL_CONV dynrec_inc_word(Bit16u op) {
-	LoadCF;
+	load_cf_quick();
 	lf_var1w=op;
 	lf_resw=lf_var1w+1;
 	lflags.type=t_INCw;
@@ -586,7 +592,7 @@ static Bit16u DRC_CALL_CONV dynrec_inc_word_simple(Bit16u op) {
 
 static Bit16u DRC_CALL_CONV dynrec_dec_word(Bit16u op) DRC_FC;
 static Bit16u DRC_CALL_CONV dynrec_dec_word(Bit16u op) {
-	LoadCF;
+	load_cf_quick();
 	lf_var1w=op;
 	lf_resw=lf_var1w-1;
 	lflags.type=t_DECw;
@@ -618,7 +624,7 @@ static Bit16u DRC_CALL_CONV dynrec_neg_word_simple(Bit16u op) {
 
 static Bit32u DRC_CALL_CONV dynrec_inc_dword(Bit32u op) DRC_FC;
 static Bit32u DRC_CALL_CONV dynrec_inc_dword(Bit32u op) {
-	LoadCF;
+	load_cf_quick();
 	lf_var1d=op;
 	lf_resd=lf_var1d+1;
 	lflags.type=t_INCd;
@@ -632,7 +638,7 @@ static Bit32u DRC_CALL_CONV dynrec_inc_dword_simple(Bit32u op) {
 
 static Bit32u DRC_CALL_CONV dynrec_dec_dword(Bit32u op) DRC_FC;
 static Bit32u DRC_CALL_CONV dynrec_dec_dword(Bit32u op) {
-	LoadCF;
+	load_cf_quick();
 	lf_var1d=op;
 	lf_resd=lf_var1d-1;
 	lflags.type=t_DECd;

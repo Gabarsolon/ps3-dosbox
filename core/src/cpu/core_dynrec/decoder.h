@@ -599,6 +599,12 @@ restart_prefix:
 	// link to next block because the maximum number of opcodes has been reached
 	dyn_set_eip_end();
 	dyn_reduce_cycles();
+#ifdef DRC_FLAGS_LOOKAHEAD
+	{
+		const FlagsNeeded needed=dyn_flags_needed_next();
+		dyn_plan_exit_flags(needed,needed,false);
+	}
+#endif
 	gen_jmp_ptr(&decode.block->link[0].to,offsetof(CacheBlockDynRec,cache.start));
 	dyn_closeblock();
     goto finish_block;

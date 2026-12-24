@@ -238,7 +238,7 @@ static bool gen_fused_compare(BranchTypes btype,Bitu &bo,Bitu &bi) {
 	bo = negated ? 4 : 12;
 	if (bi==GT) bo = negated ? 12 : 4;	// "less or equal" is "not greater"
 
-	HostReg a = HOST_R24, b = HOST_R25;
+	HostReg a = kind==FUSE_INCDEC ? HOST_R26 : HOST_R24, b = HOST_R25;
 	if (kind==FUSE_SUB && (btype & ~1)==BR_S) {
 		EXT_OP(FC_RETOP, HOST_R25, HOST_R24, 40, 0);                    // subf r3,r25,r24
 		a = FC_RETOP;
@@ -308,4 +308,188 @@ static void dyn_return_indirect(void) {
 	mir_valid = valid;
 	((Bit16u*)none)[1] = (Bit16u)(cache.pos-none);
 	dyn_return(BR_Normal);
+}
+
+/*
+	Flags at the end of a block. A loop often ends with flags that the next
+	round overwrites before anything reads them. So look at the first
+	instructions of both ways. This only looks at code inside the block and
+	directly behind it (which then counts as part of the block): if that code
+	changes, the block is translated again.
+*/
+
+// Looks at the instructions from p to end; used: how many bytes decided it.
+static FlagsNeeded dyn_scan_flags(PhysPt p,PhysPt end,Bitu &used) {
+	const PhysPt start = p;
+	FlagsNeeded needed = FLAGS_ALL;
+	for (Bitu n=0;n<12;n++) {
+		bool op32 = cpu.code.big, ad32 = cpu.code.big;
+		Bit8u b;
+		for (;;) {
+			if (p>=end) goto done;
+			b = mem_readb(p++);
+			if (b==0x66) op32 = !cpu.code.big;
+			else if (b==0x67) ad32 = !cpu.code.big;
+			else if (b!=0x26 && b!=0x2E && b!=0x36 && b!=0x3E && b!=0x64 && b!=0x65) break;
+		}
+		bool modrm = false;
+		Bitu imm = 0;
+		Bit8u b2 = 0;
+		if (b==0x0F) {
+			if (p>=end) goto done;
+			b2 = mem_readb(p++);
+			if (b2!=0xB6 && b2!=0xB7 && b2!=0xBE && b2!=0xBF) goto done;
+			modrm = true;
+		} else if (b<0x40) {
+			if ((b&7)>5 || (b>>3)==2 || (b>>3)==3) goto done;	// adc and sbb read the carry
+			needed = FLAGS_NONE;
+			goto done;
+		} else if (b<0x50) { // inc, dec
+			needed = FLAGS_CARRY;
+		} else if (b<0x60) { // push, pop
+		} else switch (b) {
+		case 0x68: imm = op32?4:2; break;
+		case 0x6A: imm = 1; break;
+		case 0x80: case 0x81: case 0x83: case 0xF6: case 0xF7: case 0xC0: case 0xC1:
+		case 0xD0: case 0xD1: case 0xFE: case 0xFF: {
+			if (p>=end) goto done;
+			const Bitu reg = (mem_readb(p)>>3)&7;
+			modrm = true;
+			if (b<=0x83) {
+				if (reg!=2 && reg!=3) { needed = FLAGS_NONE; p++; }
+				goto done;
+			}
+			if (b==0xF6 || b==0xF7) {
+				if (reg==0 || reg==3) { needed = FLAGS_NONE; p++; goto done; } // test, neg
+				if (reg!=2) goto done;
+			} else if (b==0xD0 || b==0xD1) {
+				if (reg>=4) { needed = FLAGS_NONE; p++; } // shl, shr, sar
+				goto done;
+			} else if (b==0xC0 || b==0xC1) {
+				// shl, shr, sar of a register by a constant other than 0
+				if (reg>=4 && (mem_readb(p)>>6)==3 && p+1<end && (mem_readb(p+1)&31)) { needed = FLAGS_NONE; p += 2; }
+				goto done;
+			} else if (b==0xFE || b==0xFF) {
+				if (reg<=1) needed = FLAGS_CARRY;
+				else if (b!=0xFF || reg!=6) goto done;
+			} else goto done;
+			break;
+		}
+		case 0x84: case 0x85: case 0xA8: case 0xA9: // test
+			needed = FLAGS_NONE;
+			goto done;
+		case 0x86: case 0x87: case 0x88: case 0x89: case 0x8A: case 0x8B: case 0x8D:
+			modrm = true;
+			break;
+		case 0x90: case 0x91: case 0x92: case 0x93: case 0x94: case 0x95: case 0x96: case 0x97:
+		case 0x98: case 0x99: case 0xA4: case 0xA5: case 0xAA: case 0xAB: case 0xAC: case 0xAD:
+			break;
+		case 0xA0: case 0xA1: case 0xA2: case 0xA3: imm = ad32?4:2; break;
+		case 0xC6: modrm = true; imm = 1; break;
+		case 0xC7: modrm = true; imm = op32?4:2; break;
+		default:
+			if (b>=0xB0 && b<=0xB7) imm = 1;
+			else if (b>=0xB8 && b<=0xBF) imm = op32?4:2;
+			else goto done;
+		}
+		if (modrm) {
+			if (p>=end) goto done;
+			const Bit8u m = mem_readb(p++);
+			const Bitu mod = m>>6, rm = m&7;
+			if (mod!=3) {
+				if (ad32) {
+					if (rm==4) {
+						if (p>=end) goto done;
+						if ((mem_readb(p++)&7)==5 && mod==0) imm += 4;
+					} else if (rm==5 && mod==0) imm += 4;
+					if (mod==1) imm += 1;
+					if (mod==2) imm += 4;
+				} else {
+					if (rm==6 && mod==0) imm += 2;
+					if (mod==1) imm += 1;
+					if (mod==2) imm += 2;
+				}
+			}
+		}
+		p += imm;
+	}
+done:
+	if (p>end) p = end;
+	used = p-start;
+	return needed;
+}
+
+static FlagsNeeded dyn_flags_needed_at(Bits eip_change) {
+	const Bits size = (Bits)(decode.code-decode.code_start);
+	if (!mf_functions_num || eip_change<0 || eip_change>=size) return FLAGS_ALL;
+	if (!decode.big_op && reg_eip+(Bitu)eip_change>0xFFFF) return FLAGS_ALL;
+	Bitu used;
+	return dyn_scan_flags(decode.code_start+(Bitu)eip_change,decode.code,used);
+}
+
+static FlagsNeeded dyn_flags_needed_next(void) {
+	if (!mf_functions_num || decode.page.index>=4096) return FLAGS_ALL;
+	const Bitu left = 4096-decode.page.index;
+	Bitu used;
+	const FlagsNeeded needed = dyn_scan_flags(decode.code,decode.code+(left<48 ? left : 48),used);
+	if (needed==FLAGS_ALL) return FLAGS_ALL;
+	if (decode.page.invmap) {
+		for (Bitu i=0;i<used;i++) if (decode.page.invmap[decode.page.index+i]) return FLAGS_ALL;
+	}
+	while (used--) decode_fetchb();	// a part of the block now
+	return needed;
+}
+
+static void dynrec_load_carry(void) {
+	load_cf_quick();
+}
+
+static bool exit_flags[2];			// this way needs the flags of fuse ...
+static bool exit_flags_carry[2];	// ... and of fuse_carry
+static FlagSource exit_source,exit_source_carry;	// copies, filling in a branch clears fuse
+
+static void dyn_plan_exit_flags(FlagsNeeded way0,FlagsNeeded way1,bool can_make) {
+	exit_flags[0] = exit_flags[1] = exit_flags_carry[0] = exit_flags_carry[1] = false;
+	exit_source = fuse;
+	exit_source_carry = fuse_carry;
+	const Bitu num = mf_functions_num;
+	if (!num) return;
+	const auto& last = mf_functions[num-1];
+	const bool none = way0==FLAGS_NONE && way1==FLAGS_NONE;
+	const bool incdec = last.ftype>=t_INCb && last.ftype<=t_DECd;
+	const bool fused = fuse.kind!=FUSE_NONE && last.pos==fuse.pos;
+	if (none) {
+		for (Bitu i=0;i<num;i++) {
+			if (fused && fuse.kind!=FUSE_INCDEC && i==num-1) gen_fill_flag_code_registers(fuse);
+			else gen_fill_function_ptr(mf_functions[i].pos,mf_functions[i].fct_ptr,mf_functions[i].ftype);
+		}
+	} else if (incdec) {
+		if (way0==FLAGS_ALL && way1==FLAGS_ALL) return;
+		const bool make = way0==FLAGS_ALL || way1==FLAGS_ALL;
+		if (make && (!can_make || !fused)) return;
+		gen_fill_function_ptr(last.pos,last.fct_ptr,last.ftype);
+		exit_flags[0] = way0==FLAGS_ALL;
+		exit_flags[1] = way1==FLAGS_ALL;
+		if (can_make && fused && num==2 && fuse_carry.kind!=FUSE_NONE && mf_functions[0].pos==fuse_carry.pos &&
+			(way0==FLAGS_NONE || way1==FLAGS_NONE)) {
+			gen_fill_flag_code_registers(fuse_carry);
+			exit_flags_carry[0] = way0!=FLAGS_NONE;
+			exit_flags_carry[1] = way1!=FLAGS_NONE;
+		}
+	} else if (can_make && fused && num==1 && (way0==FLAGS_NONE || way1==FLAGS_NONE)) {
+		gen_fill_flag_code_registers(fuse);
+		exit_flags[0] = way0!=FLAGS_NONE;
+		exit_flags[1] = way1!=FLAGS_NONE;
+	} else return;
+	mf_functions_num = 0;
+}
+
+static void dyn_make_exit_flags(Bitu way) {
+	if (exit_flags_carry[way]) gen_make_flags(exit_source_carry);
+	if (exit_flags[way]) {
+		// inc and dec keep the carry
+		if (exit_source.kind==FUSE_INCDEC && !gen_make_carry(exit_source_carry))
+			cache.pos += do_gen_call((void*)&dynrec_load_carry, (Bit32u*)cache.pos, false);
+		gen_make_flags(exit_source);
+	}
 }

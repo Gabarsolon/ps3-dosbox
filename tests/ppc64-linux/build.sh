@@ -34,7 +34,7 @@ mkdir -p "$out"
 {
   echo "rule cxx"; echo "  command = ${cross}g++ -std=gnu++17 -MMD -MF \$out.d" $flags "-c \$in -o \$out"; echo "  depfile = \$out.d"
   echo "rule cc";  echo "  command = ${cross}gcc -std=gnu11 -MMD -MF \$out.d" $flags "-c \$in -o \$out"; echo "  depfile = \$out.d"
-  echo "rule link"; echo "  command = ${cross}g++ -Wl,--wrap=time,--wrap=gettimeofday $link \$in -o \$out -lm"
+  echo "rule link"; echo "  command = ${cross}g++ -Wl,--wrap=time,--wrap=gettimeofday,--wrap=ftime $link \$in -o \$out -lm"
   objs=
   for f in $(tr -d '\r' < "$core/libretro/Makefile.common" | sed -n 's/^[[:space:]]*\$(CORE_DIR)\/\(.*\.cpp\).*/\1/p' | grep -v ipx) ../tests/ppc64-linux/runner.cpp; do
     o=$(echo "$f" | tr '/.' '__').o; echo "build $o: cxx $core/$f"; objs="$objs $o"
