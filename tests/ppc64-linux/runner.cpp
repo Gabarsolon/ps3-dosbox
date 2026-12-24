@@ -139,13 +139,15 @@ static void crash(int number, siginfo_t* info, void* context) {
 }
 
 // PROFILE=file: samples of the program counter between the marks "race" and
-// "raceend"
+// "raceend"; BLOCKLOG=file: all translated blocks
 #include <sys/time.h>
 static uint32_t samples[200000];
 static volatile unsigned sample_count;
 static void sample(int, siginfo_t*, void* context) {
 	if (sample_count < 200000) samples[sample_count++] = ((ucontext_t*)context)->uc_mcontext.gp_regs[32];
 }
+extern FILE* drc_block_log;
+extern unsigned drc_counts[1 << 20];
 static void profile(bool on) {
 	struct sigaction action = {};
 	action.sa_sigaction = sample;
@@ -154,10 +156,18 @@ static void profile(bool on) {
 	struct itimerval timer = {};
 	timer.it_interval.tv_usec = timer.it_value.tv_usec = on ? 1000 : 0;
 	setitimer(ITIMER_PROF, &timer, NULL);
-	if (on) return;
+	if (on) {
+		memset(drc_counts, 0, sizeof(drc_counts));
+		return;
+	}
 	FILE* f = fopen(getenv("PROFILE"), "w");
 	for (unsigned i = 0; f && i < sample_count; i++) fprintf(f, "%x\n", samples[i]);
 	if (f) fclose(f);
+	// how often the blocks of BLOCKLOG ran
+	if (getenv("COUNTS") && (f = fopen(getenv("COUNTS"), "w"))) {
+		for (unsigned i = 0; i < 1 << 20; i++) if (drc_counts[i]) fprintf(f, "%u %u\n", i, drc_counts[i]);
+		fclose(f);
+	}
 	// the generated code, for looking at the hot places
 	if (getenv("PROFILE_CODE") && (f = fopen(getenv("PROFILE_CODE"), "wb"))) {
 		fwrite((const void*)0xF400000, 1, 8 << 20, f);
@@ -199,6 +209,9 @@ int main(int argc, char** argv) {
 	sigaction(SIGBUS, &action, NULL);
 #endif
 
+#if defined(__powerpc64__)
+	if (getenv("BLOCKLOG")) drc_block_log = fopen(getenv("BLOCKLOG"), "w");
+#endif
 	retro_set_environment(environment);
 	retro_set_video_refresh(video);
 	retro_set_audio_sample(audio);

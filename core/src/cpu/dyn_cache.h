@@ -43,6 +43,8 @@ public:
 	Bit32u * link_pos[2];
 	// where they go while there is no link
 	const Bit8u * link_stub[2];
+	// translated for DS and SS that cover all memory from address 0
+	bool flat;
 	// make the jump of link index go to target (0: no link)
 	void PatchLink(Bitu index,const Bit8u * target);
 #else

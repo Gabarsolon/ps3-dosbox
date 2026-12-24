@@ -34,6 +34,13 @@ typedef Bit32s MemHandle;
 extern HostPt MemBase;
 HostPt GetMemBase(void);
 
+// Generated code reads plain memory above 1 MB without the TLB: at
+// mem_linear_base+x for the address 1 MB+x, if x is below mem_linear_limit.
+// The limit is 0 while paging is on or the A20 line is off.
+extern HostPt mem_linear_base;
+extern Bit32u mem_linear_limit;
+void MEM_UpdateLinear(void);
+
 bool MEM_A20_Enabled(void);
 void MEM_A20_Enable(bool enable);
 

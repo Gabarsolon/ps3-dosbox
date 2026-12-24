@@ -21,7 +21,7 @@ flags="-O2 -w -DWITH_FAKE_SDL -D__LIBRETRO__ -DHAVE_STDINT_H $EXTRA
  -include retro_endianness.h -include dynarec.h"
 if [ "$arch" = ppc64 ]; then
   cross=powerpc64-linux-gnu-
-  flags="$flags -DWORDS_BIGENDIAN=1 -DMSB_FIRST -DDRC_CHECK_PARAMS -mcpu=cell -mno-altivec -fno-pie"
+  flags="$flags -DWORDS_BIGENDIAN=1 -DMSB_FIRST -DDRC_CHECK_PARAMS -DDRC_BLOCK_LOG -mcpu=cell -mno-altivec -fno-pie"
   # the code cache has to be near the program code, like on the PS3
   link="-static -no-pie -Wl,--section-start=.dosbox_codecache=0xF400000"
   co=$core/libretro/co_ppc64be.c

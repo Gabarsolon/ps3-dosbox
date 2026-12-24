@@ -53,11 +53,23 @@ static int dynrec_keeps(void* func) {
 }
 
 /*
+	The block is translated for a flat 32-bit program: DS, SS and the stack
+	pointer can reach all memory and start at 0. An instruction that loads DS or
+	SS ends such a block, and nobody else jumps into it.
+*/
+static bool dyn_flat;
+static bool dyn_linear;	// most reads are from memory above 1 MB
+
+static bool dyn_is_flat(void) {
+	return cpu.code.big && !SegPhys(ds) && !SegPhys(ss) && cpu.stack.mask==0xFFFFFFFF;
+}
+
+/*
 	Memory access: look up the page in the TLB and access host memory. The rare
 	cases (page without host memory, access across a page border) are handled
 	by the C functions, called from code at the end of the block.
 */
-enum SlowKind { SLOW_READ, SLOW_WRITE, SLOW_PUSH, SLOW_POP };
+enum SlowKind { SLOW_READ, SLOW_WRITE, SLOW_PUSH, SLOW_POP, SLOW_LINEAR };
 static struct {
 	SlowKind kind;
 	const Bit8u* branches[2];
@@ -65,7 +77,8 @@ static struct {
 	HostReg addr,val;
 	Bitu size;
 	Bitu eip_change,cycles;
-} slow_paths[128];
+	Bit32u valid,dirty;	// at the branches
+} slow_paths[129];
 static Bitu slow_paths_used = 0;
 
 // r9 = host address of the guest address in reg; clobbers r0
@@ -74,6 +87,8 @@ static void gen_host_address(HostReg reg,Bitu size,bool write) {
 	const Bitu shift = sizeof(HostPt)==8 ? 3 : 2;
 	auto& slow = slow_paths[slow_paths_used];
 	slow.branches[0] = slow.branches[1] = 0;
+	slow.valid = mir_valid;
+	slow.dirty = mir_dirty;
 	if (size>1) RLW_OP(21, reg, HOST_R0, 0, 20, 31, 0);                 // clrlwi r0,reg,20
 	RLW_OP(21, reg, HOST_R9, 20+shift, 12-shift, 31-shift, 0);          // r9 = (reg>>12)*sizeof(HostPt)
 	IMM_OP(15, HOST_R9, HOST_R9, (table+0x8000u)>>16);                  // addis r9,r9,table@ha
@@ -113,12 +128,11 @@ static void slow_path_done(SlowKind kind,HostReg addr,HostReg val,Bitu size) {
 	slow.cycles = decode.cycles;
 }
 
+static void dyn_linear_read(HostReg addr,HostReg dst,Bitu size,bool clean);
 static bool dyn_inline_read(HostReg reg_addr,HostReg reg_dst,Bitu size) {
 	if (slow_paths_used>=128) return false;
 	if (reg_addr<=HOST_R10 && reg_addr!=HOST_R9) { } else if (reg_addr!=FC_ADDR) return false;
-	gen_host_address(reg_addr, size, false);
-	gen_guest_load(reg_dst, size);
-	slow_path_done(SLOW_READ, reg_addr, reg_dst, size);
+	dyn_linear_read(reg_addr, reg_dst, size, false);
 	return true;
 }
 
@@ -130,9 +144,44 @@ static bool dyn_inline_write(HostReg reg_addr,HostReg reg_val,Bitu size) {
 	return true;
 }
 
+// Read plain memory above 1 MB without the TLB; everything else (this includes
+// the other memory below 1 MB) goes the normal way at the end of the block.
+// clean: the upper half of the address is normally 0
+static void dyn_linear_read(HostReg addr,HostReg dst,Bitu size,bool clean) {
+	if (!dyn_linear) {
+		if (slow_paths_used>=128) E_Exit("DYNREC: too many memory accesses");
+		gen_host_address(addr, size, false);
+		gen_guest_load(dst, size);
+		slow_path_done(SLOW_READ, addr, dst, size);
+		return;
+	}
+	const HostReg limit = mir_use(MIR_LIMIT);
+	auto& slow = slow_paths[slow_paths_used];
+	slow.valid = mir_valid;
+	slow.dirty = mir_dirty;
+	slow.branches[1] = 0;
+	IMM_OP(15, HOST_R9, addr, -16);                                     // addis r9,addr,-16
+	EXT_OP(clean ? 1 : 0, HOST_R9, limit, 32, 0);                       // cmpld/cmplw r9,limit
+	slow.branches[0] = cache.pos;
+	IMM_OP(16, 6, 0, 0);                                                // bge- slow
+	if (!clean) gen_clean_reg(HOST_R9);
+	EXT_OP(dst, HOST_R27, HOST_R9, size==4 ? 534 : size==2 ? 790 : 87, 0); // lwbrx/lhbrx/lbzx
+	slow_path_done(SLOW_LINEAR, addr, dst, size);
+}
+
 // r10 = new stack offset within the stack mask, r11 = mask
 // push: value in FC_OP1; pop: value to FC_RETOP
 static void gen_stack_access(bool push,Bitu size) {
+	if (dyn_flat) {
+		const HostReg esp = mir_use(DRC_REG_ESP);
+		if (push) {
+			IMM_OP(14, HOST_R7, esp, 0u-(Bit32u)size);                  // addi r7,esp,-size
+			dyn_inline_write(HOST_R7, FC_OP1, size);
+		} else dyn_linear_read(esp, FC_RETOP, size, true);
+		IMM_OP(14, esp, esp, push ? 0u-(Bit32u)size : size);            // addi esp,esp,+-size
+		mir_written(DRC_REG_ESP);
+		return;
+	}
 	if (slow_paths_used>=128) {
 		void* func = push ? (size==4 ? (void*)&dynrec_push_dword : (void*)&dynrec_push_word) :
 			(size==4 ? (void*)&dynrec_pop_dword : (void*)&dynrec_pop_word);
@@ -174,6 +223,17 @@ static void dyn_fill_slow_paths(void) {
 			if (len>=0x8000) E_Exit("DYNREC: branch out of range");
 			((Bit16u*)b)[1] = (Bit16u)len;
 		}
+		mir_start(slow.valid, slow.dirty);
+		if (slow.kind==SLOW_LINEAR) {
+			// the same with the TLB; if that is not possible either, call the function
+			gen_host_address(slow.addr, slow.size, false);
+			gen_guest_load(slow.val, slow.size);
+			gen_jump_code(ppc_addr32(slow.back));
+			for (const Bit8u* b : slow_paths[slow_paths_used].branches) if (b) ((Bit16u*)b)[1] = (Bit16u)(cache.pos-b);
+			slow.kind = SLOW_READ;
+		}
+		mir_store(mir_dirty & (slow.kind==SLOW_PUSH || slow.kind==SLOW_POP ? MIR_MEMORY : 1u<<MIR_CYCLES));
+		if (slow.kind==SLOW_PUSH || slow.kind==SLOW_POP) gen_call_stub(flags_store_addr);
 		if (slow.kind==SLOW_PUSH || slow.kind==SLOW_POP) {
 			// these may run a page fault handler: load all registers again
 			const bool dword = slow.size==4;
@@ -196,6 +256,7 @@ static void dyn_fill_slow_paths(void) {
 			}
 			gen_load_param_reg(slow.addr, 0);
 			gen_call_code(func);
+			mir_dirty &= ~(1u<<MIR_CYCLES);
 			save_info_dynrec[used_save_info_dynrec].branch_pos = gen_create_branch_long_nonzero(FC_RETOP, false);
 			save_info_dynrec[used_save_info_dynrec].cycles = slow.cycles;
 			save_info_dynrec[used_save_info_dynrec].eip_change = slow.eip_change;
@@ -209,6 +270,7 @@ static void dyn_fill_slow_paths(void) {
 			}
 		}
 		gen_jump_code(ppc_addr32(slow.back));
+		mir_unreachable();
 	}
 	slow_paths_used = 0;
 	gen_link_stubs();
@@ -292,10 +354,12 @@ static Bitu dynrec_next_block(Bit32u eip) {
 	CodePageHandlerDynRec * handler = (CodePageHandlerDynRec *)get_tlb_readhandler(ip);
 	if (!(handler->flags & (cpu.code.big ? PFLAG_HASCODE32 : PFLAG_HASCODE16))) return 0;
 	CacheBlockDynRec * block = handler->FindCacheBlock(ip & 4095);
-	return block ? (Bitu)block->cache.start : 0;
+	if (!block || (block->flat && !dyn_is_flat())) return 0;
+	return (Bitu)block->cache.start;
 }
 
 static void dyn_return_indirect(void) {
+	dyn_settle_flags();
 	mir_read(FC_OP1, MIR_EIP, 0, 4);
 	gen_call_code((void*)&dynrec_next_block);
 	IMM_OP(11, 0, FC_RETOP, 0);                                         // cmpwi r3,0
@@ -322,7 +386,7 @@ static void dyn_return_indirect(void) {
 static FlagsNeeded dyn_scan_flags(PhysPt p,PhysPt end,Bitu &used) {
 	const PhysPt start = p;
 	FlagsNeeded needed = FLAGS_ALL;
-	for (Bitu n=0;n<12;n++) {
+	for (Bitu n=0;n<16;n++) {
 		bool op32 = cpu.code.big, ad32 = cpu.code.big;
 		Bit8u b;
 		for (;;) {
@@ -338,7 +402,8 @@ static FlagsNeeded dyn_scan_flags(PhysPt p,PhysPt end,Bitu &used) {
 		if (b==0x0F) {
 			if (p>=end) goto done;
 			b2 = mem_readb(p++);
-			if (b2!=0xB6 && b2!=0xB7 && b2!=0xBE && b2!=0xBF) goto done;
+			if (b2==0xA4 || b2==0xAC) imm = 1; // double shifts can keep the flags
+			else if (b2!=0xB6 && b2!=0xB7 && b2!=0xBE && b2!=0xBF && b2!=0xAF) goto done;
 			modrm = true;
 		} else if (b<0x40) {
 			if ((b&7)>5 || (b>>3)==2 || (b>>3)==3) goto done;	// adc and sbb read the carry
@@ -361,14 +426,15 @@ static FlagsNeeded dyn_scan_flags(PhysPt p,PhysPt end,Bitu &used) {
 			}
 			if (b==0xF6 || b==0xF7) {
 				if (reg==0 || reg==3) { needed = FLAGS_NONE; p++; goto done; } // test, neg
-				if (reg!=2) goto done;
+				if (reg==1) goto done;	// mul and div keep some flags
 			} else if (b==0xD0 || b==0xD1) {
-				if (reg>=4) { needed = FLAGS_NONE; p++; } // shl, shr, sar
-				goto done;
+				if (reg>=4) { needed = FLAGS_NONE; p++; goto done; } // shl, shr, sar
+				if (reg>=2) goto done;	// rol and ror keep some flags
 			} else if (b==0xC0 || b==0xC1) {
 				// shl, shr, sar of a register by a constant other than 0
-				if (reg>=4 && (mem_readb(p)>>6)==3 && p+1<end && (mem_readb(p+1)&31)) { needed = FLAGS_NONE; p += 2; }
-				goto done;
+				if (reg>=4 && (mem_readb(p)>>6)==3 && p+1<end && (mem_readb(p+1)&31)) { needed = FLAGS_NONE; p += 2; goto done; }
+				if (reg==2 || reg==3) goto done;
+				imm = 1;
 			} else if (b==0xFE || b==0xFF) {
 				if (reg<=1) needed = FLAGS_CARRY;
 				else if (b!=0xFF || reg!=6) goto done;
@@ -385,6 +451,9 @@ static FlagsNeeded dyn_scan_flags(PhysPt p,PhysPt end,Bitu &used) {
 		case 0x98: case 0x99: case 0xA4: case 0xA5: case 0xAA: case 0xAB: case 0xAC: case 0xAD:
 			break;
 		case 0xA0: case 0xA1: case 0xA2: case 0xA3: imm = ad32?4:2; break;
+		case 0x69: modrm = true; imm = op32?4:2; break;
+		case 0x6B: modrm = true; imm = 1; break;
+		case 0xC9: break;
 		case 0xC6: modrm = true; imm = 1; break;
 		case 0xC7: modrm = true; imm = op32?4:2; break;
 		default:
@@ -493,3 +562,5 @@ static void dyn_make_exit_flags(Bitu way) {
 		gen_make_flags(exit_source);
 	}
 }
+
+#include "ppc64be_direct.h"

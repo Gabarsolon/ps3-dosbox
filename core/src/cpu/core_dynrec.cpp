@@ -189,6 +189,9 @@ CacheBlockDynRec * LinkBlocks(BlockReturn ret) {
 	if (temp_handler->flags & (cpu.code.big ? PFLAG_HASCODE32:PFLAG_HASCODE16)) {
 		// see if the target is an already translated block
 		block=temp_handler->FindCacheBlock(temp_ip & 4095);
+#ifdef DRC_DIRECT
+		if (block && block->flat && !cache.block.running->flat) return NULL;
+#endif
 		if (block) { // found it, link the current block to
 			cache.block.running->LinkTo(ret==BR_Link2,block);
 		}
@@ -229,6 +232,13 @@ Bits CPU_Core_Dynrec_Run(void) {
 
 		// find correct Dynamic Block to run
 		CacheBlockDynRec * block=chandler->FindCacheBlock(ip_point&4095);
+#ifdef DRC_DIRECT
+		if (block && block->flat && !dyn_is_flat()) {
+			// the segments are different now, translate it again without that assumption
+			block->Clear();
+			block=NULL;
+		}
+#endif
 		if (!block) {
 			// no block found, thus translate the instruction stream
 			// unless the instruction is known to be modified

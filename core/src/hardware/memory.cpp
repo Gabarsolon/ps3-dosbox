@@ -57,6 +57,8 @@ static struct MemoryBlock {
 } memory;
 
 HostPt MemBase;
+DYN_HOT HostPt mem_linear_base;
+DYN_HOT Bit32u mem_linear_limit = 0;
 
 class IllegalPageHandler : public PageHandler {
 public:
@@ -422,6 +424,13 @@ void MEM_A20_Enable(bool enabled) {
 	Bitu phys_base=enabled ? (1024/4) : 0;
 	for (Bitu i=0;i<16;i++) PAGING_MapPage((1024/4)+i,phys_base+i);
 	memory.a20.enabled=enabled;
+	MEM_UpdateLinear();
+}
+
+void MEM_UpdateLinear(void) {
+	mem_linear_base=MemBase+0x100000;
+	// 3: the last bytes of a dword
+	mem_linear_limit=(memory.a20.enabled && !PAGING_Enabled() && memory.pages>0x100) ? (Bit32u)((memory.pages-0x100)*4096-3) : 0;
 }
 
 

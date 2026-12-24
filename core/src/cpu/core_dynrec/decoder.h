@@ -31,6 +31,17 @@
 	instruction is encountered.
 */
 
+#ifdef DRC_BLOCK_LOG
+#include <stdio.h>
+FILE* drc_block_log;
+#endif
+
+#ifdef DRC_DIRECT
+static void dyn_direct_start(void);
+static int dyn_direct(Bitu left);
+static bool dyn_flat_ends(Bitu opcode);
+#endif
+
 static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,PhysPt start,Bitu max_opcodes) {
 	// initialize a load of variables
 	decode.code_start=start;
@@ -45,6 +56,9 @@ static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,Phys
 	codepage->AddCacheBlock(decode.block);
 
 	InitFlagsOptimization();
+#ifdef DRC_DIRECT
+	dyn_direct_start();
+#endif
 
 	// every codeblock that is run sets cache.block.running to itself
 	// so the block linking knows the last executed block
@@ -60,6 +74,16 @@ static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,Phys
 	save_info_dynrec[used_save_info_dynrec].type=cycle_check;
 	used_save_info_dynrec++;
 
+#ifdef DRC_BLOCK_LOG
+	if (drc_block_log && drc_blocks<(1<<20)-1) {
+		drc_blocks++;
+		gen_mov_dword_to_reg_imm(HOST_R9,ppc_addr32(&drc_counts[drc_blocks]));
+		IMM_OP(32,HOST_R8,HOST_R9,0);	// lwz
+		IMM_OP(14,HOST_R8,HOST_R8,1);	// addi
+		IMM_OP(36,HOST_R8,HOST_R9,0);	// stw
+	}
+#endif
+
 	decode.cycles=0;
 	while (max_opcodes--) {
 		// Init prefixes
@@ -70,6 +94,13 @@ static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,Phys
 		decode.rep=REP_NONE;
 		decode.cycles++;
 		decode.op_start=decode.code;
+#ifdef DRC_DIRECT
+		switch (dyn_direct(max_opcodes)) {
+		case 1: continue;
+		case 2: goto finish_block;
+		default: break;
+		}
+#endif
 restart_prefix:
 		Bitu opcode;
 		if (!decode.page.invmap) opcode=decode_fetchb();
@@ -595,6 +626,12 @@ restart_prefix:
 #endif
 			goto illegalopcode;
 		}
+#ifdef DRC_DIRECT
+		if (dyn_flat_ends(opcode)) {
+			dyn_set_eip_end();
+			goto core_close_block;
+		}
+#endif
 	}
 	// link to next block because the maximum number of opcodes has been reached
 	dyn_set_eip_end();
@@ -625,6 +662,14 @@ finish_block:
 	// setup the correct end-address
 	decode.page.index--;
 	decode.active_block->page.end=(Bit16u)decode.page.index;
+#ifdef DRC_BLOCK_LOG
+	// test builds: which generated code belongs to which DOS code
+	if (drc_block_log) {
+		fprintf(drc_block_log,"%x %x %x ",(unsigned)(Bitu)decode.block->cache.start,(unsigned)(cache.pos-decode.block->cache.start),(unsigned)decode.code_start);
+		for (PhysPt p=decode.code_start;p<decode.code;p++) fprintf(drc_block_log,"%02x",mem_readb(p));
+		fprintf(drc_block_log," %d %u %u\n",cpu.code.big?32:16,(unsigned)drc_blocks,(unsigned)(drc_hot_end-decode.block->cache.start)/4-5);
+	}
+#endif
 //	LOG_MSG("Created block size %d start %d end %d",decode.block->cache.size,decode.block->page.start,decode.block->page.end);
 
 	return decode.block;

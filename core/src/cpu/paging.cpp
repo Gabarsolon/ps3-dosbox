@@ -863,6 +863,7 @@ void PAGING_Enable(bool enabled) {
 		PAGING_SetDirBase(paging.cr3);
 	}
 	PAGING_ClearTLB();
+	MEM_UpdateLinear();
 }
 
 bool PAGING_Enabled(void) {

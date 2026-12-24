@@ -670,6 +670,9 @@ static void dyn_fill_blocks(void) {
 			case db_exception:
 				// code for exception handling, load cycles and call DynRunException
 				decode.cycles=save_info_dynrec[sct].cycles;
+#ifdef DRC_DIRECT
+				gen_call_stub(flags_store_addr);
+#endif
 				if (cpu.code.big) gen_call_function_II((void *)&DynRunException,save_info_dynrec[sct].eip_change,save_info_dynrec[sct].cycles);
 				else gen_call_function_II((void *)&DynRunException,save_info_dynrec[sct].eip_change&0xffff,save_info_dynrec[sct].cycles);
 				dyn_return(BR_Normal,true);
@@ -689,7 +692,23 @@ static void dyn_fill_blocks(void) {
 }
 
 
+#ifdef DRC_DIRECT
+static void dyn_cover_scanned(void);
+#endif
+#ifdef DRC_BLOCK_LOG
+// test builds: how often does each block run?
+Bit32u drc_counts[1<<20];
+Bitu drc_blocks;
+static const Bit8u* drc_hot_end;
+#endif
+
 static void dyn_closeblock(void) {
+#ifdef DRC_DIRECT
+	dyn_cover_scanned();
+#endif
+#ifdef DRC_BLOCK_LOG
+	drc_hot_end=cache.pos;
+#endif
 	//Shouldn't create empty block normally but let's do it like this
 	dyn_fill_blocks();
 	cache_block_before_close();
