@@ -9,19 +9,19 @@ The older PS3 port, DoPsBox (2011), has only the interpreter and gets slow above
 <!-- progress:start -->
 ## Progress
 
-![Project progress 86%](docs/progress.svg)
+![Project progress 90%](docs/progress.svg)
 
-**Overall: about 86%** (effort-weighted estimate; the real risk is not evenly spread).
+**Overall: about 90%** (effort-weighted estimate; the real risk is not evenly spread).
 
 | Stage | Weight | Done |
 |---|---:|---|
 | 64-bit PowerPC recompiler, tested against the interpreter | 35% | `██████████` 95.0% |
 | PS3 application (video, sound, input, file list) | 25% | `████████░░` 75.0% |
 | Package build and checks | 5% | `██████████` 100% |
-| Recompiler runs on a real console | 20% | `█████████░` 90.0% |
-| Speed work after console measurements | 15% | `███████░░░` 70.0% |
+| Recompiler runs on a real console | 20% | `██████████` 100% |
+| Speed work after console measurements | 15% | `█████████░` 90.0% |
 
-_Last update: 2026-12-24. Runs on a real console. Recompiler about twice as fast as in 0.1.1 there; SPE drawing and automatic cycles still need a full console run._
+_Last update: 2026-12-24. 0.2.0 runs on a real console: a 3D rally race keeps full speed at about 74000 cycles, 0.1.1 reached about 28000._
 <!-- progress:end -->
 
 ## What is tested
@@ -34,7 +34,8 @@ _Last update: 2026-12-24. Runs on a real console. Recompiler about twice as fast
 | Generated code on a real console | works | PROVEN (CECH-25xx, Evilnat 4.93) |
 | Same game on the console, fixed 20000 cycles, version 0.1.1 against a 0.2.0 build without SPE drawing and flag skipping | race 139 % to 249 % speed, menus 100 % to 183 % | PROVEN (console) |
 | The same race on the console at fixed 50000 cycles, before and after SPE drawing and flag skipping | 128 % to 165 % speed | PROVEN (console) |
-| Automatic cycles for a whole race on the console, build without SPE drawing | 100 % speed at about 50800 cycles | PROVEN (console) |
+| 0.2.0 with automatic cycles on the console | race 100 % speed at about 74000 cycles, menus 92 to 96 %, returns to the XMB | PROVEN (console) |
+| New pictures per second in the race, car at the start line, at the CPU speed of 0.1.1 and 0.2.0 | about 5 and 13 | PROVEN (qemu), INFERRED for the console |
 | Sound, keyboard and mouse | not checked by a person | UNKNOWN |
 
 ## Install
