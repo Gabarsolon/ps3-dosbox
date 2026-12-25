@@ -6,6 +6,7 @@
 | libretro-common (`core/libretro/deps/common`) | [libretro/libretro-common](https://github.com/libretro/libretro-common) | commit `fa8a1b572a444fcb552007019f8caf68281108aa` |
 | PowerPC recompiler backend that ours is based on | jmarsh; fixes by retro100 and dborth in [dosbox-wii](https://github.com/dborth/dosbox-wii) | commit `00c5d194d6` |
 | Code cache in the text segment, test of generated code at start | Salsa64 (`docs/jit-ppe.md`, `src/platform/ps3/rec_cache.c`) | GPL-2.0-or-later |
+| Icon (`app/assets/ICON0.PNG`) | DOSBox (`core/src/dosbox.ico`), designed by Ido Beeri | GPL-2.0-or-later |
 | Sound buffer idea | PSXONPS3 (`ps3/src/audio.c`) | GPL-2.0 |
 | SDK | PS3DK v0.26.0 | |
 

@@ -108,7 +108,7 @@ bool pick_program(char* result, size_t size, const char* notice) {
 		for (uint32_t& p : canvas) p = 0x101030;
 		const size_t pitch = WIDTH * 4;
 		char line[128];
-		draw_text(canvas, WIDTH, HEIGHT, pitch, 16, 16, "PS3 DOSBox " APP_VERSION, 0xFFFFFF, 0x101030);
+		draw_text(canvas, WIDTH, HEIGHT, pitch, 16, 16, "DOSBox for PS3 " APP_VERSION, 0xFFFFFF, 0x101030);
 		draw_text(canvas, WIDTH, HEIGHT, pitch, 200, 16, notice, 0xFFC040, 0x101030);
 		snprintf(line, sizeof(line), "%.75s", folder.empty() ? "Choose a folder" : folder.c_str());
 		draw_text(canvas, WIDTH, HEIGHT, pitch, 16, 32, line, 0x80C0FF, 0x101030);

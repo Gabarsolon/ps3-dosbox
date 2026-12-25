@@ -49,7 +49,7 @@ _Last update: 2026-12-25. The 3D rally race runs at the limit of the game itself
 
 1. Install `PS3-DOSBox.pkg` with the Package Manager, from the idle XMB.
 2. Copy DOS games to the console or a USB stick, anywhere you like, one folder per game. `/dev_hdd0/dosbox/` has a shortcut in the file list.
-3. Start **PS3 DOSBox**, open a folder and choose the game's `.exe`, `.com` or `.bat`. `.conf`, `.iso`, `.cue` and `.img` files work too.
+3. Start **DOSBox**, open a folder and choose the game's `.exe`, `.com` or `.bat`. `.conf`, `.iso`, `.cue` and `.img` files work too.
 
 Start opens a DOS prompt with the current folder as drive C. DOS programs can change and delete everything in that folder.
 

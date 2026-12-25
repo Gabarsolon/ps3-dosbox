@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-TITLE = "PS3 DOSBox"
+TITLE = "DOSBox"
 APP_ID = "PS3DOSBOX"
 CONTENT_ID = "UP0001-PS3DOSBOX_00-PS3DOSBOX0000001"
 BRANCH_RANGE = 32 * 1024 * 1024
