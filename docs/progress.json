@@ -1,6 +1,6 @@
 {
   "updated": "2026-12-25",
-  "note": "The 3D rally race runs at the limit of the game itself, 50 different pictures per second, at its highest graphics settings and full speed on a real console (0.4.0). New after 0.4.0: L3 shows the frames per second.",
+  "note": "On a real console Quake now shows 46 pictures per second instead of 18, Doom and Commander Keen 4 run at their own limit of 35 (0.4.5 test build, not released).",
   "stages": [
     {
       "name": "64-bit PowerPC recompiler, tested against the interpreter",
@@ -25,7 +25,7 @@
     {
       "name": "Speed work after console measurements",
       "weight": 15,
-      "done": 100
+      "done": 95.0
     }
   ]
 }

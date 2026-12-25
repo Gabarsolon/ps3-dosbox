@@ -4,14 +4,31 @@ DOSBox for the PlayStation 3 with a **recompiler** (dynamic core) for the consol
 
 The older PS3 port, DoPsBox (2011), has only the interpreter and gets slow above about 10000 cycles. A recompiler translates DOS code to PowerPC code once and then runs it directly.
 
-**Status: first build, not tested on a console yet.** It needs a console with CFW or HEN. If the console refuses to run generated code, the app says so in the file list and uses the interpreter.
+**Status: works on a real console.** The recompiler runs on a PS3 slim (CECH-25xx) with Evilnat 4.93, and the games in the table below run on it. Builds are on the [releases page](https://github.com/Gabarsolon/ps3-dosbox/releases) as pre-releases.
+
+It needs custom firmware. HEN and other console models have not been tested. If a console refuses to run generated code, the app says so in the file list and uses the interpreter.
+
+## Games on the console
+
+Measured by an automatic test that starts each game and plays a short part of it, with cycles **max**. Different pictures per second, all at normal game speed:
+
+| Game | Pictures per second | Remark |
+|---|---:|---|
+| Network Q RAC Rally, 640x480, highest settings | 50 | the game's own limit; measured with 0.4.0 |
+| Quake, 320x200 | 46 | 18 with 0.4.4 |
+| Doom | 35 | the game's own limit |
+| Duke Nukem 3D, 320x200 | 55 | |
+| Duke Nukem 3D, 640x480 | 15 | |
+| Commander Keen 4 | 35 | the game's own limit |
+
+Except for the rally game, these are numbers of the 0.4.5 test build, which is not released yet. The last release is 0.4.4.
 
 <!-- progress:start -->
 ## Progress
 
-![Project progress 92%](docs/progress.svg)
+![Project progress 91%](docs/progress.svg)
 
-**Overall: about 92%** (effort-weighted estimate; the real risk is not evenly spread).
+**Overall: about 91%** (effort-weighted estimate; the real risk is not evenly spread).
 
 | Stage | Weight | Done |
 |---|---:|---|
@@ -19,16 +36,16 @@ The older PS3 port, DoPsBox (2011), has only the interpreter and gets slow above
 | PS3 application (video, sound, input, file list) | 25% | `████████░░` 75.0% |
 | Package build and checks | 5% | `██████████` 100% |
 | Recompiler runs on a real console | 20% | `██████████` 100% |
-| Speed work after console measurements | 15% | `██████████` 100% |
+| Speed work after console measurements | 15% | `██████████` 95.0% |
 
-_Last update: 2026-12-25. The 3D rally race runs at the limit of the game itself, 50 different pictures per second, at its highest graphics settings and full speed on a real console (0.4.0). New after 0.4.0: L3 shows the frames per second._
+_Last update: 2026-12-25. On a real console Quake now shows 46 pictures per second instead of 18, Doom and Commander Keen 4 run at their own limit of 35 (0.4.5 test build, not released)._
 <!-- progress:end -->
 
 ## What is tested
 
 | What | Result | Label |
 |---|---|---|
-| Recompiler against interpreter, more than 2000 random programs (16-bit, 32-bit protected mode, flat 32-bit programs, strings, jumps, self-modifying code, FPU) on emulated big-endian PowerPC64 | no differences, except for the sign of a NaN in FPU programs, which the PC sets differently | PROVEN (PC, qemu) |
+| Recompiler against interpreter, more than 2000 random programs (16-bit, 32-bit protected mode, flat 32-bit programs, programs with paging and page faults, strings, jumps, self-modifying code, FPU) on emulated big-endian PowerPC64 | no differences, except for the sign of a NaN in FPU programs, which the PC sets differently | PROVEN (PC, qemu) |
 | A 3D rally game, 4900 frames | same pictures with and without the newest optimisations | PROVEN (PC, qemu) |
 | File list, picture scaling, DOS prompt, drawing on an SPE | works | PROVEN (RPCS3) |
 | Generated code on a real console | works | PROVEN (CECH-25xx, Evilnat 4.93) |
@@ -43,7 +60,9 @@ _Last update: 2026-12-25. The 3D rally race runs at the limit of the game itself
 | The same build at the highest settings (full window, high quality, all effects, camera behind the car) | 53.8 to 57.5 at 100 % speed | PROVEN (console) |
 | 0.4.0 at the highest settings, with the loops for textured pixels: four parts of a race (about 32 s, slow driving on an open road) | 60.6 to 65.3 at 100 % speed, about 408000 to 416000 cycles | PROVEN (console) |
 | Different pictures per second in the same race, counted by the app (L3) | 50.0: the game makes no more than 50, faster runs of its loop draw the same picture again | PROVEN (console) |
-| Sound, keyboard and mouse | not checked by a person | UNKNOWN |
+| Leaving a game goes back to the file list (since 0.4.3) | works | PROVEN (console) |
+| Sound | reaches the TV in the game tests; nobody has judged its quality yet | PROVEN (console) for the signal only |
+| USB keyboard and mouse | not checked yet | UNKNOWN |
 
 ## Install
 
