@@ -4,7 +4,7 @@ DOSBox for the PlayStation 3 with a **recompiler** (dynamic core) for the consol
 
 The older PS3 port, DoPsBox (2011), has only the interpreter and gets slow above about 10000 cycles. A recompiler translates DOS code to PowerPC code once and then runs it directly.
 
-**Status: works on a real console.** The recompiler runs on a PS3 slim (CECH-25xx) with Evilnat 4.93, and the games in the table below run on it. Builds are on the [releases page](https://github.com/Gabarsolon/ps3-dosbox/releases) as pre-releases.
+**Status: works on a real console.** The recompiler runs on a PS3 slim (CECH-25xx) with Evilnat 4.93, and the games in the table below run on it. Builds are on the [releases page](https://github.com/Gabarsolon/ps3-dosbox/releases).
 
 It needs custom firmware. HEN and other console models have not been tested. If a console refuses to run generated code, the app says so in the file list and uses the interpreter.
 
