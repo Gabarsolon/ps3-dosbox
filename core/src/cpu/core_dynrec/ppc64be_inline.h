@@ -64,12 +64,15 @@ static bool dyn_is_flat(void) {
 	return cpu.code.big && mem_linear_limit && !SegPhys(cs) && !SegPhys(ds) && !SegPhys(ss) && cpu.stack.mask==0xFFFFFFFF;
 }
 
+#include "ppc64be_fpstate.h"
+
 /*
 	Memory access: look up the page in the TLB and access host memory. The rare
 	cases (page without host memory, access across a page border) are handled
 	by the C functions, called from code at the end of the block.
 */
-enum SlowKind { SLOW_NONE, SLOW_READ, SLOW_WRITE, SLOW_PUSH, SLOW_POP, SLOW_PUSHA, SLOW_POPA, SLOW_LINEAR };
+enum SlowKind { SLOW_NONE, SLOW_READ, SLOW_WRITE, SLOW_PUSH, SLOW_POP, SLOW_PUSHA, SLOW_POPA, SLOW_LINEAR,
+	SLOW_FPGUARD, SLOW_FPEXIT };	// see ppc64be_x87.h
 struct SlowPath {
 	SlowKind kind;
 	const Bit8u* branches[2];
@@ -83,9 +86,17 @@ struct SlowPath {
 	bool is_number;		// the address is number, not in a register
 	Bit32u number;
 	Bit32u save,save_cr;	// registers that the rare case has to keep
+	FpState fp;			// before the instruction
 };
 static SlowPath slow_paths[129];
 static Bitu slow_paths_used = 0;
+static Bit8u save_info_fp[512];	// number of the slow path + 1
+
+// an exit in the middle of the block, the x87 registers are as before that instruction
+static void fp_store_exit(Bitu info) {
+	if (save_info_fp[info]) fp_store(slow_paths[save_info_fp[info]-1].fp);
+	save_info_fp[info] = 0;
+}
 
 // r9 = host address of the guest address in reg; clobbers r0
 static void gen_host_address(HostReg reg,Bitu size,bool write) {
@@ -134,6 +145,7 @@ static void slow_path_done(SlowKind kind,HostReg addr,HostReg val,Bitu size) {
 	slow.back = cache.pos;
 	slow.eip_change = decode.op_start-decode.code_start;
 	slow.cycles = decode.cycles;
+	slow.fp = fp;
 }
 
 static void dyn_linear_read(HostReg addr,HostReg dst,Bitu size,bool clean);
@@ -240,8 +252,32 @@ static void slow_path_save(Bit32u regs,Bit32u crs,bool restore) {
 	for (Bitu r=3;r<=12;r++) if (regs>>r & 1) IMM_OP(restore ? 58 : 62, r, HOST_R1, slot+(r-2)*8); // ld/std
 }
 
+// Rare cases of x87 instructions. The registers are exact at these places.
+static void fp_slow_path(SlowPath& slow) {
+	Bitu cycles = slow.cycles-1;
+	const Bit8u* back = 0;
+	if (slow.kind==SLOW_FPGUARD) {
+		gen_mov_dword_to_reg_imm(FC_OP1, slow.number);
+		gen_mov_dword_to_reg_imm(FC_OP2, block_ptr);
+		gen_mov_dword_to_reg_imm(FC_OP3, (Bit32u)(decode.code_start+slow.eip_change));
+		gen_call_code((void*)&dynrec_fpu_guard);
+		IMM_OP(11, 0, FC_RETOP, 0);                                     // cmpwi r3,0
+		back = cache.pos;
+		IMM_OP(16, 4, 2, 8);                                            // bne over the next one
+		gen_jump_code(ppc_addr32(slow.back));
+	} else {
+		fp_store(slow.fp);
+		cycles = slow.cycles;
+	}
+	gen_add_direct_word(&reg_eip, slow.eip_change, true);
+	gen_sub_direct_word(&CPU_Cycles, cycles, true);
+	dyn_return(slow.kind==SLOW_FPGUARD ? BR_Normal : BR_Opcode);
+}
+
 static void dyn_schedule(void);
+static void fp_finish_guard(void);
 static void dyn_fill_slow_paths(void) {
+	fp_finish_guard();
 	dyn_schedule();
 #ifdef DRC_BLOCK_LOG
 	drc_hot_end=cache.pos;
@@ -255,6 +291,10 @@ static void dyn_fill_slow_paths(void) {
 			((Bit16u*)b)[1] = (Bit16u)len;
 		}
 		mir_start(slow.valid, slow.dirty);
+		if (slow.kind>=SLOW_FPGUARD) {
+			fp_slow_path(slow);
+			continue;
+		}
 		if (slow.kind==SLOW_LINEAR) {
 			if (slow.moved) {
 				IMM_OP(15, FC_OP2, slow.addr, 16);                      // addis r4,addr,16
@@ -311,6 +351,7 @@ static void dyn_fill_slow_paths(void) {
 			save_info_dynrec[used_save_info_dynrec].eip_change = slow.eip_change;
 			if (!cpu.code.big) save_info_dynrec[used_save_info_dynrec].eip_change &= 0xffff;
 			save_info_dynrec[used_save_info_dynrec].type = db_exception;
+			save_info_fp[used_save_info_dynrec] = (Bit8u)(i+1);
 			used_save_info_dynrec++;
 			mir_load(MIR_CYCLES); // video memory takes cycles
 			if (read) {
@@ -415,6 +456,7 @@ static Bitu dynrec_next_block(Bit32u eip) {
 }
 
 static void dyn_return_indirect(void) {
+	fp_flush();
 	dyn_settle_flags();
 	if (dyn_flat && mir_valid==MIR_ALL) {
 		const HostReg eip = HOST_MIR(MIR_EIP);

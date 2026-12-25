@@ -129,6 +129,7 @@ static void dyn_direct_start(void) {
 	dyn_flags.state = FLAGS_UNKNOWN;
 	dyn_scanned = decode.code_start;
 	dyn_keep_from = dyn_keep_to = 0;
+	fp_start_block();
 }
 
 // code that was looked at belongs to the block: if it changes, the block goes
@@ -275,6 +276,8 @@ static bool direct_decode(void) {
 	case 0x1A3: case 0x1AB: case 0x1B3: case 0x1BB: case 0x1A5: case 0x1AD:
 	case 0x190: case 0x191: case 0x192: case 0x193: case 0x194: case 0x195: case 0x196: case 0x197:
 	case 0x198: case 0x199: case 0x19A: case 0x19B: case 0x19C: case 0x19D: case 0x19E: case 0x19F:
+		ins.modrm = true; break;
+	case 0xD8: case 0xD9: case 0xDA: case 0xDB: case 0xDC: case 0xDD: case 0xDE: case 0xDF:
 		ins.modrm = true; break;
 	case 0x90: case 0x91: case 0x92: case 0x93: case 0x94: case 0x95: case 0x96: case 0x97:
 	case 0x60: case 0x61: case 0x98: case 0x99: case 0xC3: case 0xC9: case 0xF8: case 0xF9: case 0xFC: case 0xFD:
@@ -1213,6 +1216,7 @@ static void direct_copy_loop(void) {
 }
 
 #include "ppc64be_pixel.h"
+#include "ppc64be_x87.h"
 
 static bool direct_set(int dst) {
 	Bitu bo = 0,bi = 0;
@@ -1648,7 +1652,7 @@ static bool dyn_wants_jump(void) {
 }
 
 static bool dyn_is_long(void) {
-	return cache.pos-decode.block->cache.start>4096 || slow_paths_used>56;
+	return cache.pos-decode.block->cache.start>4096 || slow_paths_used>56 || fp_end;
 }
 
 static int dyn_direct(Bitu left) {
@@ -1657,10 +1661,15 @@ static int dyn_direct(Bitu left) {
 	const bool known = direct_decode();
 	if (known || ins.op!=0x200) {
 		if ((ins.op>=0x70 && ins.op<=0x7F) || (ins.op>=0x180 && ins.op<=0x18F)) {
+			fp_flush();
 			if (ins.len<=2 && (direct_branch() || direct_guess_branch())) return 2;
 		} else {
 			dyn_settle_flags();
-			if (known && slow_paths_used<120) {
+			if (ins.op>=0xD8 && ins.op<=0xDF) {
+				if (known && dyn_flat && slow_paths_used<120) {
+					if (fp_instruction()) return 1;
+				} else fp_unknown();
+			} else if (known && slow_paths_used<120) {
 				const int done = direct_translate(left);
 				if (done) return done;
 			}
@@ -1668,9 +1677,14 @@ static int dyn_direct(Bitu left) {
 #ifdef DRC_BLOCK_LOG
 			if (drc_block_log) fprintf(drc_block_log,"%s %u %x %x %x\n",direct_keeps_flags() ? "K" : "G",(unsigned)drc_blocks,(unsigned)ins.op,(unsigned)(ins.modrm ? ins.reg : 0),(unsigned)decode.code);
 #endif
-			if (direct_keeps_flags()) return 0;
+			if (direct_keeps_flags()) {
+				fp_flush();
+				return 0;
+			}
 		}
 	}
+	if (ins.op==0x200) fp_unknown();	// at the end of a page
+	fp_flush();
 #ifdef DRC_BLOCK_LOG
 	if (drc_block_log && ((ins.op>=0x70 && ins.op<=0x7F) || ins.op>=0x180)) fprintf(drc_block_log,"J %u %x %x %x\n",(unsigned)drc_blocks,(unsigned)ins.op,(unsigned)(dyn_flags.state*256+dyn_flags.kind),(unsigned)decode.code);
 #endif

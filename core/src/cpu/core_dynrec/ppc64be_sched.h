@@ -26,11 +26,23 @@
 */
 
 enum { SCH_INPUT = 2560, SCH_NODES = 640, SCH_VALUES = 900, SCH_EDGES = 12000, SCH_REGION = 170 };
-enum { SCH_FX, SCH_LS, SCH_BR };
+enum { SCH_FX, SCH_LS, SCH_BR, SCH_FP };
 enum { SCH_CR = 32, SCH_CA = 40, SCH_REGS = 41 };	// numbers behind the general registers
 enum { SCH_NOMEM, SCH_HOST_LOAD, SCH_HOST_STORE, SCH_LOAD, SCH_STORE };
 enum { SCH_PLAIN, SCH_CHECK, SCH_CHECKED_STORE };
 #define SCH_CONST (-2)	// the base of a value that is a constant
+// The registers of the FPU and cr2 (number 32) keep their names, ppc64be_x87.h
+// already takes a new one for each result.
+enum { SCH_FPRS = 33, SCH_FP_CR2 = 32 };
+// where host memory is
+enum {
+	SCH_ANYWHERE = -1,
+	SCH_HOST = -3,		// a known address
+	SCH_STACK = -4,		// offset from r1
+	SCH_TABLE = -5		// something the generated code never changes
+};
+// a load needs this long after the store to the same place
+#define SCH_FORWARD 45
 #define SCH_ALL (~0ull)
 
 // what an instruction reads and writes
@@ -39,6 +51,7 @@ struct SchInfo {
 	int cr_def;
 	bool tied,carry;
 	Bitu unit,latency,mem;
+	int fp_def,fp_uses,fp_use[3];
 };
 
 struct SchNode {
@@ -51,6 +64,7 @@ struct SchNode {
 	Bit16s root;			// address of guest memory
 	Bit32u offset;
 	Bit16s record;
+	Bit8s fp_def,fp_uses,fp_use[3];
 	Bit16s waits,first_edge;	// for the order
 	Bit32s ready,priority;
 };
@@ -69,6 +83,7 @@ static struct {
 	Bit32u in[SCH_INPUT],out[SCH_INPUT+SCH_INPUT/4];
 	Bit16s map[SCH_INPUT+1];
 	Bit16s record[SCH_INPUT];	// slow path that starts here
+	bool guard[SCH_INPUT];		// a branch to a rare case that needs no temporary register
 	bool keep[SCH_INPUT];		// stays as it is
 	bool label[SCH_INPUT+1],inside[SCH_INPUT+1];
 	Bit64u live[SCH_INPUT+1];
@@ -102,6 +117,8 @@ static bool sch_info(Bit32u op,SchInfo& f) {
 	f.unit = SCH_FX;
 	f.latency = 2;
 	f.mem = SCH_NOMEM;
+	f.fp_def = -1;
+	f.fp_uses = 0;
 	const auto use = [&f](int r,int shift) { f.use[f.uses] = r; f.use_shift[f.uses++] = shift; };
 	const auto def = [&f](int r,int shift) { f.def = r; f.def_shift = shift; };
 	const auto load = [&f]() { f.unit = SCH_LS; f.latency = 5; f.mem = SCH_HOST_LOAD; };
@@ -121,6 +138,30 @@ static bool sch_info(Bit32u op,SchInfo& f) {
 	case 58: def(d,21); if (a) use(a,16); load(); return (op&3)!=1;
 	case 36: case 38: case 44: use(d,21); if (a) use(a,16); store(); return true;
 	case 62: use(d,21); if (a) use(a,16); store(); return !(op&3);
+	case 48: case 50: f.fp_def = d; if (a) use(a,16); load(); f.latency = 7; return true;  // lfs, lfd
+	case 52: case 54: f.fp_use[f.fp_uses++] = d; if (a) use(a,16); store(); return true;     // stfs, stfd
+	case 63: {
+		f.unit = SCH_FP;
+		f.latency = 10;
+		f.fp_def = d;
+		const auto fp_use = [&f](int r) { f.fp_use[f.fp_uses++] = r; };
+		if (op&1) return false;
+		switch ((op>>1)&31) {
+		case 18: fp_use(a); fp_use(b); f.latency = 40; return true;      // fdiv
+		case 20: case 21: fp_use(a); fp_use(b); return true;            // fsub, fadd
+		case 25: fp_use(a); fp_use((op>>6)&31); return true;            // fmul
+		case 23: fp_use(a); fp_use(b); fp_use((op>>6)&31); return true; // fsel
+		}
+		switch ((op>>1)&1023) {
+		case 40: case 264: case 12: case 14: case 15: case 814: case 815: case 846: fp_use(b); return true;
+		case 0:                                                         // fcmpu
+			fp_use(a);
+			fp_use(b);
+			f.fp_def = SCH_FP_CR2;
+			return d==2<<2;
+		}
+		return false;
+	}
 	case 31: break;
 	default: return false;
 	}
@@ -134,6 +175,11 @@ static bool sch_info(Bit32u op,SchInfo& f) {
 	// fall through
 	case 28: case 60: case 444: case 412: case 316: case 476: case 124: case 284:
 	case 24: case 536: case 27: case 539: def(a,16); use(d,21); use(b,11); return true;
+	case 19:                                                            // mfocrf
+		def(d,21);
+		f.fp_use[f.fp_uses++] = SCH_FP_CR2;
+		f.latency = 12;
+		return (op&0x001FF000)==(1u<<20 | 0x20u<<12);
 	case 824: case 826: case 827: f.carry = true;                       // srawi, sradi
 	// fall through
 	case 26: case 58: case 954: case 922: case 986: def(a,16); use(d,21); return true;
@@ -204,6 +250,8 @@ static SchNode& sch_add(Bit32u op,Bitu unit,Bitu latency) {
 	n.uses = 0;
 	n.def = n.cr_def = n.cr_use[0] = n.cr_use[1] = n.root = n.record = -1;
 	n.offset = 0;
+	n.fp_def = -1;
+	n.fp_uses = 0;
 	return n;
 }
 
@@ -379,6 +427,7 @@ static void sch_write(int k) {
 			SchNode& look = sch_add(PPC_IMM(wide ? 58 : 32, 0, 0, low), SCH_LS, 5);
 			sch_use(look, base, 16);
 			look.mem = SCH_HOST_LOAD;
+			look.root = SCH_TABLE;
 			const int t = sch_def(look, 21);
 			SchNode& test = sch_add(PPC_IMM(11, wide, 0, 0), SCH_FX, 2); // cmpdi/cmpwi
 			sch_use(test, t, 16);
@@ -408,6 +457,7 @@ static void sch_write(int k) {
 		SchNode& look = sch_add(PPC_IMM(wide ? 58 : 32, 0, 0, table), SCH_LS, 5);
 		sch_use(look, h, 16);
 		look.mem = SCH_HOST_LOAD;
+		look.root = SCH_TABLE;
 		const int t = sch_def(look, 21);
 		SchNode& test = sch_add(PPC_IMM(11, wide, 0, 0), SCH_FX, 2);
 		sch_use(test, t, 16);
@@ -495,6 +545,30 @@ static void sch_code_number(SchNode& n,const int* use,int uses) {
 	n.size = kind==58 ? 8 : kind==32 || (kind==31 && (x==534 || x==23)) ? 4 : kind==34 || (kind==31 && x==87) ? 1 : 2;
 }
 
+// Where in host memory? The size is only needed for the stack and cpu_regs.
+static void sch_host_place(SchNode& n,const int* use,int uses) {
+	const Bitu kind = n.op>>26;
+	if (kind==31 || !uses || !(n.op>>16 & 31)) return;
+	const SchValue& base = sch.value[use[uses-1]];	// the base is the last one
+	const Bit32u imm = (Bit32u)(Bit32s)(Bit16s)(kind==58 || kind==62 ? n.op&0xFFFC : n.op&0xFFFF);
+	if (base.root==SCH_CONST) {
+		n.root = SCH_HOST;
+		n.offset = (Bit32u)base.number+imm;
+	} else if (base.fixed==HOST_R1) {
+		n.root = SCH_STACK;
+		n.offset = imm;
+	} else if (base.fixed==FC_REGS_ADDR) {
+		n.root = SCH_HOST;
+		n.offset = ppc_addr32(&cpu_regs)+imm;
+	} else return;
+	switch (kind) {
+	case 50: case 54: case 58: case 62: n.size = 8; break;
+	case 34: case 38: n.size = 1; break;
+	case 40: case 42: case 44: n.size = 2; break;
+	default: n.size = 4; break;
+	}
+}
+
 // any other instruction
 static bool sch_plain(Bit32u op) {
 	if (op==PPC_NOP) return true;
@@ -507,6 +581,10 @@ static bool sch_plain(Bit32u op) {
 	n.tied = f.tied;
 	n.carry = f.carry;
 	if (f.mem==SCH_HOST_LOAD) sch_code_number(n, use, f.uses);
+	if (n.mem==SCH_HOST_LOAD || n.mem==SCH_HOST_STORE) sch_host_place(n, use, f.uses);
+	n.fp_def = (Bit8s)f.fp_def;
+	n.fp_uses = (Bit8s)f.fp_uses;
+	for (int i=0;i<f.fp_uses;i++) n.fp_use[i] = (Bit8s)f.fp_use[i];
 	for (int i=0;i<f.uses;i++) sch_use(n, use[i], f.use_shift[i]);
 	if (f.cr_def>=0) sch.cur[SCH_CR+f.cr_def] = (Bit16s)sch_cr_def(n);
 	if (f.def<0) return true;
@@ -591,7 +669,7 @@ static void sch_drop_unused(Bit64u live) {
 	};
 	for (int i=sch.nodes-1;i>=0;i--) {
 		SchNode& n = sch.node[i];
-		if (n.kind!=SCH_PLAIN || n.mem==SCH_HOST_STORE || needed(n.def) || needed(n.cr_def)) {
+		if (n.kind!=SCH_PLAIN || n.mem==SCH_HOST_STORE || n.fp_def>=0 || needed(n.def) || needed(n.cr_def)) {
 			if (n.carry) carry = false;
 			continue;
 		}
@@ -616,6 +694,12 @@ static void sch_edge(int from,int to,Bitu latency) {
 static void sch_find_edges(void) {
 	static Bit16s last_def[SCH_REGS],readers[SCH_REGS][SCH_NODES];
 	static int reader_count[SCH_REGS];
+	static Bit16s fp_last_def[SCH_FPRS],fp_readers[SCH_FPRS][SCH_NODES];
+	static int fp_reader_count[SCH_FPRS];
+	for (int r=0;r<SCH_FPRS;r++) {
+		fp_last_def[r] = -1;
+		fp_reader_count[r] = 0;
+	}
 	bool fixed[SCH_REGS];
 	int last_check = -1;
 	for (int r=0;r<SCH_REGS;r++) {
@@ -642,9 +726,28 @@ static void sch_find_edges(void) {
 		reader_count[r] = 0;
 		last_def[r] = (Bit16s)i;
 	};
+	const auto fp_reads = [&](int r,int i,bool order) {
+		const int d = fp_last_def[r];
+		if (d>=0) sch_edge(d, i, order ? 0 : sch.node[d].latency);
+		if (!fp_reader_count[r] || fp_readers[r][fp_reader_count[r]-1]!=i) fp_readers[r][fp_reader_count[r]++] = (Bit16s)i;
+	};
 	for (int i=0;i<sch.nodes;i++) {
 		SchNode& n = sch.node[i];
 		if (n.dead) continue;
+		for (int u=0;u<n.fp_uses;u++) fp_reads(n.fp_use[u], i, false);
+		if (n.kind==SCH_CHECKED_STORE) {
+			// this one can leave the block, and the exit stores these
+			const FpState& s = slow_paths[n.record].fp;
+			for (int k=0;k<8;k++) if (s.dirty>>k & 1) fp_reads(s.value[k], i, true);
+			if (s.compared) fp_reads(SCH_FP_CR2, i, true);
+		}
+		if (n.fp_def>=0) {
+			const int r = n.fp_def;
+			sch_edge(fp_last_def[r], i, 0);
+			for (int k=0;k<fp_reader_count[r];k++) sch_edge(fp_readers[r][k], i, 0);
+			fp_reader_count[r] = 0;
+			fp_last_def[r] = (Bit16s)i;
+		}
 		for (int u=0;u<n.uses;u++) {
 			const SchValue& v = sch.value[n.use[u]];
 			// the check of a load only has to come behind it
@@ -678,9 +781,22 @@ static void sch_find_edges(void) {
 		for (int k=0;k<i;k++) {
 			const SchNode& o = sch.node[k];
 			if (o.dead || o.mem==SCH_NOMEM) continue;
-			if ((o.mem==SCH_LOAD || o.mem==SCH_STORE)!=guest) continue;
+			if ((o.mem==SCH_LOAD || o.mem==SCH_STORE)!=guest) {
+				// what belongs to the state of the guest stays on its side of a write that can leave the block
+				const SchNode& h = guest ? o : n;
+				if (h.mem==SCH_HOST_STORE && h.root!=SCH_STACK && (guest ? n : o).kind==SCH_CHECKED_STORE) sch_edge(k, i, 0);
+				continue;
+			}
 			if (!store && o.mem!=SCH_STORE && o.mem!=SCH_HOST_STORE) continue;
-			if (!guest || sch_overlap(n, o)) sch_edge(k, i, 0);
+			if (guest) {
+				if (sch_overlap(n, o)) sch_edge(k, i, 0);
+				continue;
+			}
+			if (n.root!=o.root) {
+				// the stack and the tables have nothing in common with the rest
+				if (n.root<=SCH_STACK || o.root<=SCH_STACK) continue;
+				sch_edge(k, i, 0);
+			} else if (n.root==SCH_ANYWHERE || sch_overlap(n, o)) sch_edge(k, i, store ? 0 : SCH_FORWARD);
 		}
 	}
 	for (int i=sch.nodes-1;i>=0;i--) {
@@ -923,7 +1039,7 @@ static void dyn_schedule(void) {
 		sch.label[i] = sch.inside[i] = false;
 		if (i<count) {
 			sch.record[i] = -1;
-			sch.keep[i] = false;
+			sch.keep[i] = sch.guard[i] = false;
 		}
 	}
 	for (Bitu k=0;k<slow_paths_used;k++) {
@@ -935,6 +1051,7 @@ static void dyn_schedule(void) {
 		else {
 			first = (Bitu)((slow.branches[0] ? slow.branches[0] : slow.branches[1])-start)/4;
 			for (Bitu i=first;i<back;i++) sch.keep[i] = true;
+			sch.guard[first] = slow.kind>=SLOW_FPGUARD;
 			continue;
 		}
 		sch.record[first] = (Bit16s)k;
@@ -968,7 +1085,7 @@ static void dyn_schedule(void) {
 		} else if (kind==16) {
 			const Bits t = sch_target(i, op);
 			if (t>(Bits)i && t<=(Bits)count) live |= sch.live[t];
-			else if (!sch.inside[i]) live = SCH_ALL;
+			else if (!sch.inside[i] && !sch.guard[i]) live = SCH_ALL;
 			live |= 1ull<<(SCH_CR+((op>>18)&7));
 		} else if (!sch_info(op, f)) live = SCH_ALL;
 		else {

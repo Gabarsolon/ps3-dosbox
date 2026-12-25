@@ -412,6 +412,28 @@ public:
 		}
 		writeCache<Bit32u>( addr, val );
 	}
+	bool write_run(PhysPt addr,const Bit8u * from,Bitu bytes) {
+		addr = PAGING_GetPhysicalAddress(addr) & vgapages.mask;
+		addr += vga.svga.bank_write_full;
+		addr = CHECKED(addr);
+		MEM_CHANGED( addr );
+		memcpy( &vga.fastmem[addr], from, bytes );
+		if (GCC_UNLIKELY(addr < 320))
+			memcpy( &vga.fastmem[addr+64*1024], from, bytes < 320-addr ? bytes : 320-addr );
+		while (bytes && ((addr & 3) || bytes < 4)) {
+			writeHandler<Bit8u>( addr++, *from++ );
+			bytes--;
+		}
+		HostPt to = &vga.mem.linear[addr<<2];
+		for (; bytes >= 4; bytes -= 4) {
+			*(Bit32u*)to = *(const Bit32u*)from;	// both little endian
+			to += 16;
+			from += 4;
+			addr += 4;
+		}
+		while (bytes--) writeHandler<Bit8u>( addr++, *from++ );
+		return true;
+	}
 };
 
 class VGA_UnchainedVGA_Handler : public VGA_UnchainedRead_Handler {

@@ -658,6 +658,10 @@ static bool dyn_inline_read(HostReg reg_addr,HostReg reg_dst,Bitu size);
 static bool dyn_inline_write(HostReg reg_addr,HostReg reg_val,Bitu size);
 #endif
 
+#ifdef DRC_DIRECT
+static void fp_store_exit(Bitu info);
+#endif
+
 // fill in code at the end of the block that contains rarely-executed code
 // which is executed conditionally (like exceptions)
 static void dyn_fill_blocks(void) {
@@ -671,6 +675,7 @@ static void dyn_fill_blocks(void) {
 				// code for exception handling, load cycles and call DynRunException
 				decode.cycles=save_info_dynrec[sct].cycles;
 #ifdef DRC_DIRECT
+				fp_store_exit(sct);
 				gen_call_stub(flags_store_addr);
 #endif
 				if (cpu.code.big) gen_call_function_II((void *)&DynRunException,save_info_dynrec[sct].eip_change,save_info_dynrec[sct].cycles);

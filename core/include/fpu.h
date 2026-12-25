@@ -91,8 +91,16 @@ typedef struct {
 	FPU_Tag		tags[9];
 	Bit16u		cw,cw_mask_all;
 	Bit16u		sw;
+#if defined(WORDS_BIGENDIAN)
+#define FPU_SPLIT_STATE
+	Bit8u		round;		// these two are compared together
+	Bit8u		top;
+	Bit32u		lazy_sw;	// newer C0, C2 and C3, see FPU_Settle()
+	Bit32u		rot_sw;		// top+rot is the real top; at its place in sw
+#else
 	Bit32u		top;
 	FPU_Round	round;
+#endif
 } FPU_rec;
 
 
@@ -125,17 +133,52 @@ static INLINE void FPU_SetCW(Bitu word){
 }
 
 
+#ifdef FPU_SPLIT_STATE
+/* The recompiler leaves the result of a comparison in fpu.lazy_sw: either the whole
+   status word (bit 16 set), or the condition register field cr2 (bit 0 set). */
+static INLINE void FPU_Settle(void) {
+	const Bit32u v = fpu.lazy_sw;
+	if (GCC_LIKELY(!v)) return;
+	fpu.lazy_sw = 0;
+	Bit16u c = (Bit16u)(v & 0x4500);
+	if (v & 1) c = (Bit16u)(((v>>23 & 1)<<8) | ((v>>21 & 1)<<14));
+	fpu.sw = (Bit16u)((fpu.sw & ~0x4500) | c);
+}
+
+/* The recompiler can move all registers by k places, see dynrec_fpu_guard() */
+static INLINE void FPU_Rotate(Bitu k) {
+	if (!k) return;
+	const FPU_rec old = fpu;
+	for (Bitu i=0;i<8;i++) {
+		fpu.regs[(i+k)&7] = old.regs[i];
+		fpu.tags[(i+k)&7] = old.tags[i];
+	}
+	fpu.top = (Bit8u)((old.top+k)&7);
+	fpu.rot_sw = (old.rot_sw-(k<<11)) & 0x3800;
+}
+static INLINE void FPU_Unrotate(void) { FPU_Rotate(fpu.rot_sw>>11); }
+#else
+static INLINE void FPU_Settle(void) { }
+static INLINE void FPU_Unrotate(void) { }
+#endif
+
 static INLINE Bitu FPU_GET_TOP(void) {
 	return (fpu.sw & 0x3800)>>11;
 }
 
 static INLINE void FPU_SET_TOP(Bitu val){
+	FPU_Settle();
 	fpu.sw &= ~0x3800;
+#ifdef FPU_SPLIT_STATE
+	fpu.sw |= ((val<<11)+fpu.rot_sw) & 0x3800;
+#else
 	fpu.sw |= (val&7)<<11;
+#endif
 }
 
 
 static INLINE void FPU_SET_C0(Bitu C){
+	FPU_Settle();
 	fpu.sw &= ~0x0100;
 	if(C) fpu.sw |=  0x0100;
 }
@@ -146,11 +189,13 @@ static INLINE void FPU_SET_C1(Bitu C){
 }
 
 static INLINE void FPU_SET_C2(Bitu C){
+	FPU_Settle();
 	fpu.sw &= ~0x0400;
 	if(C) fpu.sw |=  0x0400;
 }
 
 static INLINE void FPU_SET_C3(Bitu C){
+	FPU_Settle();
 	fpu.sw &= ~0x4000;
 	if(C) fpu.sw |= 0x4000;
 }

@@ -735,10 +735,12 @@ static void INLINE gen_load_param_mem(Bitu mem,Bitu param) {
 // jump to the block that ptr (link[0].to or link[1].to of this block) points
 // at: a direct jump, changed by PatchLink() when the link changes
 static void dyn_settle_flags(void);
+static void fp_flush(void);
 static void gen_jmp_ptr(void * ptr,Bits imm=0) {
 	CacheBlockDynRec * block = (CacheBlockDynRec*)(Bitu)block_ptr;
 	Bitu index = ptr==&block->link[0].to ? 0 : 1;
 	if (GCC_UNLIKELY(ptr!=&block->link[index].to)) E_Exit("DYNREC: unknown jump");
+	fp_flush();
 	dyn_settle_flags();
 	mir_load_all();
 	block->link_pos[index] = (Bit32u*)cache.pos;
@@ -845,12 +847,15 @@ static void gen_jump_code(Bit32u target) {
 
 // stack frame: 112 bytes ABI area (linkage and parameter save), then r14-r31
 // and two values for the flags subroutine
-#define PPC_FRAME_SIZE 384
+#define PPC_FRAME_SIZE 704
 #define PPC_FRAME_LR 256
 #define PPC_FRAME_R3 264
 #define PPC_FRAME_SAVE 272	// 11 values, see slow_path_save()
 #define PPC_FRAME_REGS 112
 #define PPC_SAVED_REGS 18
+#define PPC_FRAME_FPRS 368	// f14-f31
+#define PPC_SAVED_FPRS 18
+#define PPC_FRAME_SCRATCH 512	// 24 values, see fp_new_slot()
 
 // descriptor that makes the generated entry code callable from C
 // (runcode_descriptor is defined in dyn_cache.h)
@@ -881,6 +886,9 @@ static void gen_run_code(void) {
 	IMM_OP(62, HOST_R0, HOST_R1, 16);                           // std r0,16(r1)
 	IMM_OP(62, HOST_R1, HOST_R1, (Bit32u)(-PPC_FRAME_SIZE)|1);  // stdu r1,-framesize(r1)
 	for (i=0;i<PPC_SAVED_REGS;i++) IMM_OP(62, 14+i, HOST_R1, PPC_FRAME_REGS+i*8); // std
+	for (i=0;i<PPC_SAVED_FPRS;i++) IMM_OP(54, 14+i, HOST_R1, PPC_FRAME_FPRS+i*8); // stfd
+	cache_addd(0x7C000026);                                     // mfcr r0
+	IMM_OP(36, HOST_R0, HOST_R1, PPC_FRAME_SIZE+8);             // stw r0: cr2-cr4 belong to the caller
 	EXT_OP(FC_OP1, 9, 0, 467, 0);                               // mtctr r3
 
 	gen_load_base(FC_REGS_ADDR, &cpu_regs);
@@ -927,6 +935,9 @@ static void gen_run_code(void) {
 	epilog_addr = ppc_addr32(cache.pos);
 	gen_call_stub(flags_store_addr);
 	for (i=0;i<PPC_SAVED_REGS;i++) IMM_OP(58, 14+i, HOST_R1, PPC_FRAME_REGS+i*8); // ld
+	for (i=0;i<PPC_SAVED_FPRS;i++) IMM_OP(50, 14+i, HOST_R1, PPC_FRAME_FPRS+i*8); // lfd
+	IMM_OP(32, HOST_R0, HOST_R1, PPC_FRAME_SIZE+8);             // lwz r0
+	cache_addd(0x7C000120 | 0x38u<<12);                         // mtcrf cr2-cr4,r0
 	IMM_OP(14, HOST_R1, HOST_R1, PPC_FRAME_SIZE);               // addi r1,r1,framesize
 	IMM_OP(58, HOST_R0, HOST_R1, 16);                           // ld r0,16(r1)
 	EXT_OP(HOST_R0, 8, 0, 467, 0);                              // mtlr r0
@@ -939,6 +950,7 @@ static void gen_run_code(void) {
 
 // return from a function
 static void gen_return_function(void) {
+	fp_flush();
 	dyn_settle_flags();
 	if (mir_valid==MIR_ALL && mir_dirty) gen_jump_code(epilog_store_addr);
 	else {

@@ -76,6 +76,8 @@ public:
 	virtual bool writeb_checked(PhysPt addr,Bitu val);
 	virtual bool writew_checked(PhysPt addr,Bitu val);
 	virtual bool writed_checked(PhysPt addr,Bitu val);
+	// writes bytes that all belong to one page; false: not possible, nothing is written
+	virtual bool write_run(PhysPt addr,const Bit8u * from,Bitu bytes) { return false; }
 	Bitu flags;
 };
 

@@ -46,7 +46,12 @@ Bitu vga_read_p3da(Bitu /*port*/,Bitu /*iolen*/) {
 	if (timeInFrame >= vga.draw.delay.vdend) {
 		retval |= 1;
 	} else {
-		double timeInLine=fmod(timeInFrame,vga.draw.delay.htotal);
+		// fmod() without its slow library call; the same result, because the
+		// difference is exact with a fused multiply-subtract
+		const double htotal=vga.draw.delay.htotal;
+		double line=(double)(Bit32s)(timeInFrame/htotal);
+		double timeInLine=fma(-line,htotal,timeInFrame);
+		if (timeInLine<0.0 && timeInFrame>=0.0) timeInLine=fma(-(line-1.0),htotal,timeInFrame);
 		if (timeInLine >= vga.draw.delay.hblkstart && 
 			timeInLine <= vga.draw.delay.hblkend) {
 			retval |= 1;

@@ -703,6 +703,12 @@ finish_block:
 		fprintf(drc_block_log,"%x %x %x ",(unsigned)(Bitu)decode.block->cache.start,(unsigned)(cache.pos-decode.block->cache.start),(unsigned)decode.code_start);
 		for (PhysPt p=decode.code_start;p<decode.code;p++) fprintf(drc_block_log,"%02x",mem_readb(p));
 		fprintf(drc_block_log," %d%s %u %u\n",cpu.code.big?32:16,decode.block->flat ? "f" : "",(unsigned)drc_blocks,(unsigned)(drc_hot_end-decode.block->cache.start)/4-5);
+		if (getenv("BLOCKCODE")) {	// for objdump, see local tests
+			char name[200];
+			sprintf(name,"%s/%x.bin",getenv("BLOCKCODE"),(unsigned)decode.code_start);
+			FILE* f = fopen(name,"wb");
+			if (f) { fwrite(decode.block->cache.start,1,cache.pos-decode.block->cache.start,f); fclose(f); }
+		}
 	}
 #endif
 //	LOG_MSG("Created block size %d start %d end %d",decode.block->cache.size,decode.block->page.start,decode.block->page.end);

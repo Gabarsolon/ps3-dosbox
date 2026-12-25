@@ -22,6 +22,8 @@
 
 
 static void FPU_FINIT(void) {
+	FPU_Settle();
+	FPU_Unrotate();
 	FPU_SetCW(0x37F);
 	fpu.sw = 0;
 	TOP=FPU_GET_TOP();
@@ -513,6 +515,7 @@ static void FPU_FSCALE(void){
 }
 
 static void FPU_FSTENV(PhysPt addr){
+	FPU_Unrotate();
 	FPU_SET_TOP(TOP);
 	if(!cpu.code.big) {
 		mem_writew(addr+0,static_cast<Bit16u>(fpu.cw));
@@ -529,6 +532,8 @@ static void FPU_FLDENV(PhysPt addr){
 	Bit16u tag;
 	Bit32u tagbig;
 	Bitu cw;
+	FPU_Settle();
+	FPU_Unrotate();
 	if(!cpu.code.big) {
 		cw     = mem_readw(addr+0);
 		fpu.sw = mem_readw(addr+2);

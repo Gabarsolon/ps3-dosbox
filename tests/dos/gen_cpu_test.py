@@ -407,6 +407,20 @@ def i_video():
     return out
 
 
+def i_video_string():
+    """String instructions from and to the video memory, also over the end of a page."""
+    n, wrap = R.randrange(1, 700), R.random() < 0.3
+    video = 0xA0000 + (0x1000 * R.randrange(1, 15) - R.randrange(0, 900) if wrap else R.choice([0, 320, R.randrange(0, 60000)]))
+    data = DATA + R.randrange(0, 900)
+    op = R.choice(["movs", "movs", "movs", "stos"]) + R.choice("bwd")
+    src, dst = R.choice([(data, video), (data, video), (video, data), (video, video + R.randrange(-9, 900))])
+    n = min(n, 700 if op[-1] == "b" else 350 if op[-1] == "w" else 175)
+    out = ["mov ecx,%d" % n, "mov esi,%d" % src, "mov edi,%d" % dst]
+    out += ["std", "add esi,3000", "add edi,3000", "rep " + op, "cld"] if R.random() < 0.15 and dst != data else ["cld", "rep " + op]
+    # look at the result
+    return out + ["mov ecx,%d" % R.randrange(1, 60), "mov esi,%d" % (video + R.randrange(0, 600)), "mov edi,%d" % (DATA + 2048), "rep movsd"]
+
+
 def i_string():
     sz = R.choice(["b", "w", "d"])
     op = R.choice(["movs", "stos", "lods", "cmps", "scas"])
@@ -475,7 +489,7 @@ SETS = {
 if flat:
     SETS["fpu"] = [i_fpu_moved] * 3 + [i_alu]
 SETS["pixel"] = [i_pixel] * 5 + [i_alu] if flat else SETS["int"]
-SETS["video"] = [i_video] * 5 + [i_alu] if flat else SETS["int"]
+SETS["video"] = [i_video] * 5 + [i_video_string] * 2 + [i_alu] if flat else SETS["int"]
 SETS["mix"] = SETS["int"] + SETS["string"] + SETS["flow"] + SETS["fpu"]
 
 p = print
@@ -506,7 +520,7 @@ fill:
   cld
   cs rep movsb
   mov word [cs:outptr],2000h
-""" % ("  mov ax,12h\n  int 10h\n" if kind == "video" else ""))
+""" % ("  mov ax,%dh\n  int 10h\n" % (13 if seed % 2 else 12) if kind == "video" else ""))
 p("fconst32 equ 1000h\nfconst64 equ 1020h")
 if bits == 16:
     p("  call tests\n  call tests\n  jmp finish\ntests:")

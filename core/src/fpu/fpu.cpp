@@ -26,8 +26,9 @@
 #include "mem.h"
 #include "fpu.h"
 #include "cpu.h"
+#include "regs.h"
 
-FPU_rec fpu;
+DYN_HOT FPU_rec fpu;
 
 void FPU_FLDCW(PhysPt addr){
 	Bit16u temp = mem_readw(addr);
