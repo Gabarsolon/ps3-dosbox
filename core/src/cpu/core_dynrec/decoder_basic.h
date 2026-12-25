@@ -699,6 +699,10 @@ static void dyn_cover_scanned(void);
 // test builds: how often does each block run?
 Bit32u drc_counts[1<<20];
 Bitu drc_blocks;
+#ifdef DRC_BLOCK_TIME
+Bit32u drc_times[1<<20];	// time base ticks
+Bit32u drc_time[2]={0,ppc_addr32(&drc_times[0])};	// last time, address of the sum of the last block
+#endif
 static const Bit8u* drc_hot_end;
 #endif
 

@@ -22,6 +22,17 @@ static bool scripted = false;
 static retro_keyboard_event_t key_callback;
 static int script_frame;
 
+// EIPS=<file>: where the DOS program is at each millisecond, and when it shows another part of the video memory
+#include "dosbox.h"
+#include "regs.h"
+#include "timer.h"
+#include "vga.h"
+#include "cpu.h"
+static FILE* eips;
+static void eip_tick(void) {
+	if (script_frame >= 4300) fprintf(eips, "%d %x %x %d\n", script_frame, (unsigned)(SegPhys(cs) + reg_eip), (unsigned)vga.config.display_start, (int)CPU_IODelayRemoved);
+}
+
 static void log_message(enum retro_log_level level, const char* fmt, ...) {
 	if (!verbose && level < RETRO_LOG_ERROR) return;
 	va_list ap;
@@ -232,9 +243,18 @@ int main(int argc, char** argv) {
 		if (mark) fprintf(stderr, "frame %d %s: %.2f s, hash %08x\n", frames, mark, double(clock() - start) / CLOCKS_PER_SEC,
 			last_frame ? Script::picture_hash((const uint32_t*)last_frame, last_w, last_h, last_pitch) : 0);
 		retro_run();
+		if (!frames && getenv("EIPS") && (eips = fopen(getenv("EIPS"), "w"))) TIMER_AddTickHandler(eip_tick);
 		if (scripted && last_frame) {
 			script.add_picture((const uint32_t*)last_frame, last_w, last_h, last_pitch);
 			if (frames % 100 == 99) printf("%d %08x\n", frames, script.hash);
+			if (getenv("FPS")) {	// how often the picture changes, 60 looks per second
+				static uint32_t last;
+				static int changes;
+				const uint32_t hash = Script::picture_hash((const uint32_t*)last_frame, last_w, last_h, last_pitch);
+				if (hash != last) changes++;
+				last = hash;
+				if (frames % 100 == 99) { fprintf(stderr, "FPS %d %.1f\n", frames, changes * .6); changes = 0; }
+			}
 			if (script.picture(frames)) {
 				char file[600];
 				snprintf(file, sizeof(file), "%s/%05d.ppm", folder, frames);

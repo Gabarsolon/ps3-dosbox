@@ -38,8 +38,11 @@ FILE* drc_block_log;
 
 #ifdef DRC_DIRECT
 static void dyn_direct_start(void);
+Bit32u drc_watch,drc_watch_count;	// linear address of a block, runs
 static int dyn_direct(Bitu left);
 static bool dyn_flat_ends(Bitu opcode);
+static bool dyn_wants_jump(void);
+static bool dyn_is_long(void);
 #endif
 
 static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,PhysPt start,Bitu max_opcodes) {
@@ -81,11 +84,43 @@ static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,Phys
 		IMM_OP(32,HOST_R8,HOST_R9,0);	// lwz
 		IMM_OP(14,HOST_R8,HOST_R8,1);	// addi
 		IMM_OP(36,HOST_R8,HOST_R9,0);	// stw
+#ifdef DRC_BLOCK_TIME
+		// the time since the last entry belongs to the block before
+		gen_mov_dword_to_reg_imm(HOST_R9,ppc_addr32(&drc_time));
+		EXT_OP(8,12,8,371,0);			// mftb r8
+		IMM_OP(32,HOST_R7,HOST_R9,0);	// lwz r7,last
+		IMM_OP(32,HOST_R6,HOST_R9,4);	// lwz r6,address of the time of the block before
+		IMM_OP(36,HOST_R8,HOST_R9,0);	// stw
+		EXT_OP(HOST_R7,HOST_R7,HOST_R8,40,0);	// subf r7,r7,r8
+		IMM_OP(32,HOST_R5,HOST_R6,0);
+		EXT_OP(HOST_R5,HOST_R5,HOST_R7,266,0);	// add
+		IMM_OP(36,HOST_R5,HOST_R6,0);
+		gen_mov_dword_to_reg_imm(HOST_R6,ppc_addr32(&drc_times[drc_blocks]));
+		IMM_OP(36,HOST_R6,HOST_R9,4);
+#endif
+	}
+#endif
+
+#ifdef DRC_DIRECT
+	if (GCC_UNLIKELY(start==drc_watch && drc_watch)) {
+		// a test script counts how often the program gets here
+		gen_mov_dword_to_reg_imm(HOST_R9,ppc_addr32(&drc_watch_count));
+		IMM_OP(32,HOST_R8,HOST_R9,0);	// lwz
+		IMM_OP(14,HOST_R8,HOST_R8,1);	// addi
+		IMM_OP(36,HOST_R8,HOST_R9,0);	// stw
 	}
 #endif
 
 	decode.cycles=0;
-	while (max_opcodes--) {
+	while (true) {
+#ifdef DRC_DIRECT
+		if (dyn_is_long()) max_opcodes=0;
+		if (!max_opcodes) {
+			if (!dyn_wants_jump()) break;
+		} else max_opcodes--;
+#else
+		if (!max_opcodes--) break;
+#endif
 		// Init prefixes
 		decode.big_addr=cpu.code.big;
 		decode.big_op=cpu.code.big;
@@ -95,7 +130,7 @@ static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,Phys
 		decode.cycles++;
 		decode.op_start=decode.code;
 #ifdef DRC_DIRECT
-		switch (dyn_direct(max_opcodes)) {
+		switch (dyn_direct(1)) {
 		case 1: continue;
 		case 2: goto finish_block;
 		default: break;

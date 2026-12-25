@@ -286,7 +286,30 @@ static int16_t input_state(unsigned port, unsigned device, unsigned index, unsig
 // possible and logs the time between its marks. With a fixed cycle number a
 // run is repeatable: each frame is 1/60 s of DOS time.
 extern unsigned long long ps3_time_cpu, ps3_time_draw, ps3_time_mix;
+#ifdef BLOCKTIME
+extern FILE* drc_block_log;
+extern unsigned drc_counts[1 << 20], drc_times[1 << 20];
+// between the marks "race" and "raceend"
+static void block_times(bool start) {
+	if (start) {
+		memset(drc_counts, 0, sizeof(drc_counts));
+		memset(drc_times, 0, sizeof(drc_times));
+		return;
+	}
+	FILE* f = fopen(DATA_DIR "/times.txt", "w");
+	if (!f) return;
+	for (int i = 0; i < 1 << 20; i++) if (drc_counts[i] || drc_times[i]) fprintf(f, "%d %u %u\n", i, drc_counts[i], drc_times[i]);
+	fclose(f);
+}
+#endif
+
+extern uint32_t drc_watch, drc_watch_count;
 static void run_script(void) {
+	drc_watch = script.watch;
+#ifdef BLOCKTIME
+	drc_block_log = fopen(DATA_DIR "/blocks.txt", "w");
+	if (drc_block_log) setvbuf(drc_block_log, NULL, _IOFBF, 1 << 20);
+#endif
 	const double ticks = sysGetTimebaseFrequency() / 1e6;
 	uint64_t start = sysGetSystemTime(), slowest = 0;
 	uint64_t cpu0 = 0, draw0 = 0, mix0 = 0;
@@ -299,17 +322,22 @@ static void run_script(void) {
 			const uint64_t now = sysGetSystemTime();
 			const double all = now - start;
 			log_line("test %s: frames %d-%d, %.2f s, %.1f%% speed, slowest frame %.1f ms, cpu %.1f%%, picture %.1f%%, "
-				"drawing %.1f%%, mixing %.1f%%, %.0f cycles/ms, %.1f new pictures/s, hash %08x", mark, first, n, all / 1e6, (n - first) / 60. / all * 1e8, slowest / 1000.,
+				"drawing %.1f%%, mixing %.1f%%, %.0f cycles/ms, %.1f changes/s, %.1f runs/s of the watched code, hash %08x", mark, first, n, all / 1e6, (n - first) / 60. / all * 1e8, slowest / 1000.,
 				(ps3_time_cpu - cpu0) / ticks / all * 100, video_time / all * 100, (ps3_time_draw - draw0) / ticks / all * 100,
 				(ps3_time_mix - mix0) / ticks / all * 100, cycles / (n - first),
-				new_pictures / all * 1e6, picture_hash());
+				new_pictures / all * 1e6, drc_watch_count / all * 1e6, picture_hash());
 			first = n;
 			start = sysGetSystemTime();
 			slowest = video_time = 0;
 			cpu0 = ps3_time_cpu; draw0 = ps3_time_draw; mix0 = ps3_time_mix;
 			cycles = new_pictures = 0;
+			drc_watch_count = 0;
 		}
 		if (n == script.frames) break;
+#ifdef BLOCKTIME
+		if (mark && !strcmp(mark, "race")) block_times(true);
+		if (mark && !strcmp(mark, "raceend")) block_times(false);
+#endif
 		script_frame = n;
 		script.keys(n, [](bool down, int key) { send_key(down, key); });
 		const uint64_t before = sysGetSystemTime();
@@ -319,6 +347,10 @@ static void run_script(void) {
 		cycles += CPU_CycleMax;
 		if (n == 0) retro_set_controller_port_device(0, RETRO_DEVICE_KEYBOARD);
 	}
+#ifdef BLOCKTIME
+	if (drc_block_log) fclose(drc_block_log);
+	drc_block_log = NULL;
+#endif
 	log_line("test done");
 }
 

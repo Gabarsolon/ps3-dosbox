@@ -53,6 +53,11 @@
 #include "pic.h"
 
 #define CACHE_MAXSIZE	(4096*4)
+#if defined(__powerpc64__) || defined(__PPU__)
+#define DRC_MAX_OPCODES	64
+#else
+#define DRC_MAX_OPCODES	32
+#endif
 #define CACHE_TOTAL		(1024*1024*8)
 #define CACHE_PAGES		(512)
 #define CACHE_BLOCKS	(128*1024)
@@ -251,7 +256,7 @@ Bits CPU_Core_Dynrec_Run(void) {
 			// unless the instruction is known to be modified
 			if (!chandler->invalidation_map || (chandler->invalidation_map[ip_point&4095]<4)) {
 				// translate up to 32 instructions
-				block=CreateCacheBlock(chandler,ip_point,32);
+				block=CreateCacheBlock(chandler,ip_point,DRC_MAX_OPCODES);
 			} else {
 				// let the normal core handle this instruction to avoid zero-sized blocks
 				Bitu old_cycles=CPU_Cycles;

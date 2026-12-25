@@ -1739,6 +1739,65 @@ static Bit16u DRC_CALL_CONV dynrec_movsd_word(Bit16u count,Bit16s add_index,Phys
 	return count_left;
 }
 
+// Where a page can be read, 0: not directly. Generated code reads plain memory
+// above 1 MB without the TLB, so that may not know the page.
+static HostPt read_page(PhysPt addr) {
+#ifdef DRC_DIRECT
+	if (addr-0x100000<mem_linear_limit) return (HostPt)mem_linear_base-0x100000;
+#endif
+	return get_tlb_read(addr);
+}
+
+// n words, the first one first
+static void copy_words(HostPt to,HostPt from,Bitu n) {
+	if (n>=32) {
+		for (Bitu i=0;i<n*4;i+=128) {
+			__builtin_prefetch(from+i);
+			__builtin_prefetch(to+i,1);
+		}
+	}
+	if (!(((Bitu)to|(Bitu)from)&3) && (to-from>=8 || to<from)) {
+		if (n && ((Bitu)to&7)) {
+			*(Bit32u*)to=*(Bit32u*)from;
+			to+=4;from+=4;n--;
+		}
+		if (!((Bitu)from&7)) {
+			for (;n>=2;n-=2) {
+				*(Bit64u*)to=*(Bit64u*)from;
+				to+=8;from+=8;
+			}
+		}
+	}
+	for (;n;n--) {
+		*(Bit32u*)to=*(Bit32u*)from;
+		to+=4;from+=4;
+	}
+}
+
+// Moves or fills as many words as possible without looking at each one,
+// returns how many are done.
+static Bit32u string_words(Bit32u count,Bit32s add_index,PhysPt si_base,PhysPt di_base,bool fill) {
+	Bit32u done=0;
+	if (add_index!=1) return 0;
+	while (done<count) {
+		const PhysPt src=si_base+reg_esi,dst=di_base+reg_edi;
+		const HostPt from=fill ? 0 : read_page(src),to=get_tlb_write(dst);
+		if ((!from && !fill) || !to) break;
+		Bit32u n=count-done;
+		if (!fill && n>(4096-(src&4095))/4) n=(4096-(src&4095))/4;
+		if (n>(4096-(dst&4095))/4) n=(4096-(dst&4095))/4;
+		if (!n) break;
+		if (fill) for (Bit32u i=0;i<n;i++) host_writed(to+dst+i*4,reg_eax);
+		else {
+			copy_words(to+dst,from+src,n);
+			reg_esi+=n*4;
+		}
+		reg_edi+=n*4;
+		done+=n;
+	}
+	return done;
+}
+
 static Bit32u DRC_CALL_CONV dynrec_movsd_dword(Bit32u count,Bit32s add_index,PhysPt si_base,PhysPt di_base) DRC_FC;
 static Bit32u DRC_CALL_CONV dynrec_movsd_dword(Bit32u count,Bit32s add_index,PhysPt si_base,PhysPt di_base) {
 	Bit32u count_left;
@@ -1749,6 +1808,7 @@ static Bit32u DRC_CALL_CONV dynrec_movsd_dword(Bit32u count,Bit32s add_index,Phy
 		count=CPU_Cycles;
 		CPU_Cycles=0;
 	}
+	count-=string_words(count,add_index,si_base,di_base,false);
 	add_index<<=2;
 	for (;count>0;count--) {
 		mem_writed(di_base+reg_edi,mem_readd(si_base+reg_esi));
@@ -1964,6 +2024,7 @@ static Bit32u DRC_CALL_CONV dynrec_stosd_dword(Bit32u count,Bit32s add_index,Phy
 		count=CPU_Cycles;
 		CPU_Cycles=0;
 	}
+	count-=string_words(count,add_index,0,di_base,true);
 	add_index<<=2;
 	for (;count>0;count--) {
 		mem_writed(di_base+reg_edi,reg_eax);

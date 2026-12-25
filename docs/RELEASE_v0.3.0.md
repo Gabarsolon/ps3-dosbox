@@ -7,7 +7,7 @@ This is the first release that was measured on a real console. It is still a pre
 ## ⚡ New since 0.1.0
 
 - Much faster recompiler. In the 3D game Network Q RAC Rally, a race runs at full speed with about 164000 cycles per ms; 0.1.1 reached about 28000.
-- The race shows 39 new pictures per second at 640x480, averaged over 8 seconds. Busier scenes can be slower.
+- The race at 640x480 gets about 29 to 36 finished game frames per second, depending on the scene. (An earlier version of these notes said 39. That number was too high: it counted half-drawn pictures as new ones.)
 - An SPE draws the pictures of 256-colour games.
 - New automatic cycle control: it uses the time the console has and no longer drops to a third after a short delay.
 - The file list opens any folder on the console or on USB sticks.

@@ -206,7 +206,7 @@ def i_mov():
 
 
 def i_bits():
-    k = R.randrange(5)
+    k = R.randrange(6)
     sz = R.choice([16, 32])
     l, d = rm(sz)
     if k == 0:
@@ -219,6 +219,13 @@ def i_bits():
                 "setz cl", "or cl,cl"]  # only the zero flag is defined
     if k == 3:
         return ["bswap " + R.choice(R32)]
+    if k == 4:
+        l, a, used = mem()
+        r = R.choice([x for x in R32 if x[1:] not in [u[-2:] for u in used if u]])
+        r = r if sz == 32 else r[1:]
+        # the bit number reaches memory around the operand
+        return l + ["movsx %s,%s" % (r, R.choice(["al", "ch"])) if r[-2:] not in ("ax", "cx") else "and %s,511" % r,
+                    "%s %s %s,%s" % (R.choice(["bt", "bts", "btr", "btc"]), PTR[sz], a, r)]
     return l + ["%s %s,%s" % (R.choice(["xadd", "cmpxchg"]), d, R.choice(REGS[sz]))]
 
 
@@ -288,6 +295,18 @@ def i_flow():
             "jmp short " + l, l + ":", "mov al,0"]
 
 
+def i_copy():
+    # copies words, also onto itself
+    if bits == 16:
+        return i_string()
+    si = R.randrange(200, 2400) + DATA
+    di = R.choice([si + R.randrange(-40, 40), R.randrange(200, 2400) + DATA])
+    r = R.choice(["eax", "ebx", "edx", "ebp"])
+    l = new_label()
+    return ["mov ecx,%d" % R.randrange(1, 90), "mov esi,%d" % si, "mov edi,%d" % di, "jmp " + l, l + ":",
+            "mov %s,[esi]" % r, "add esi,4", "mov [edi],%s" % r, "add edi,4", "dec ecx", "jnz " + l]
+
+
 def i_string():
     sz = R.choice(["b", "w", "d"])
     op = R.choice(["movs", "stos", "lods", "cmps", "scas"])
@@ -349,7 +368,7 @@ def i_fpu_moved():
 
 SETS = {
     "int": [i_alu] * 6 + [i_unary] * 2 + [i_shift] * 4 + [i_dshift] + [i_mul] * 2 + [i_div] + [i_mov] * 6 + [i_bits] * 2 + [i_bcd],
-    "string": [i_string] * 4 + [i_mov, i_alu],
+    "string": [i_string] * 4 + [i_copy, i_copy, i_mov, i_alu],
     "flow": [i_flow] * 5 + [i_stack] * 3 + [i_alu, i_mov],
     "fpu": [i_fpu] * 3 + [i_alu],
 }

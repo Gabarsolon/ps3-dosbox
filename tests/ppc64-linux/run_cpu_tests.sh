@@ -21,7 +21,7 @@ for f in *.COM; do
 done | xargs -P 8 -L 1 bash -c '
   case $1 in host) cmd="'"$work"'/host/runner normal";; *) cmd="qemu-ppc64 '"$work"'/ppc64/runner $1";; esac
   d="'"$t"'/$1/$2"
-  timeout 60 $cmd "$d/$2.COM" 3000 > "$d/log" 2>&1 || echo "FAILED: $1 $2: $(tail -n 1 "$d/log")"
+  timeout 60 $cmd "$d/$2.COM" 3000 ${CYCLES:-200000} > "$d/log" 2>&1 || echo "FAILED: $1 $2: $(tail -n 1 "$d/log")"
   mv "$d/$2.OUT" "$d/../$2.OUT" 2>/dev/null || echo "NO OUTPUT: $1 $2: $(tail -n 2 "$d/log" | tr "\n" " ")"' _
 bad=0; total=0
 for f in *.COM; do

@@ -436,6 +436,7 @@ static FlagsNeeded dyn_scan_flags(PhysPt p,PhysPt end,Bitu &used) {
 		} else if (b<0x60) { // push, pop
 		} else switch (b) {
 		case 0x60: case 0x61: break;
+		case 0xF8: case 0xF9: case 0xFC: case 0xFD: break;
 		case 0x68: imm = op32?4:2; break;
 		case 0x6A: imm = 1; break;
 		case 0x80: case 0x81: case 0x83: case 0xF6: case 0xF7: case 0xC0: case 0xC1:

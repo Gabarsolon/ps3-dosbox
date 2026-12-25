@@ -4,6 +4,9 @@ project(ps3-dosbox C CXX ASM)
 # Test build for RPCS3: runs the program named in autotest.txt
 option(AUTOTEST "Emulator test build" OFF)
 
+# Test build for a console: writes how long each block of generated code takes
+option(BLOCKTIME "Block time test build" OFF)
+
 include(ps3-self)
 
 get_filename_component(CORE "${CMAKE_CURRENT_SOURCE_DIR}/../core" ABSOLUTE)
@@ -28,6 +31,9 @@ target_include_directories(dosbox-core PRIVATE "${CORE}/src" "${CORE}/libretro" 
 	"${CORE}/src/midi/munt" "${CORE}/libretro/fakesdl/SDL")
 target_compile_definitions(dosbox-core PRIVATE __LIBRETRO__ WITH_FAKE_SDL WORDS_BIGENDIAN=1 MSB_FIRST HAVE_STDINT_H
 	__PSL1GHT__ __PS3__)
+if(BLOCKTIME)
+	target_compile_definitions(dosbox-core PRIVATE DRC_BLOCK_LOG DRC_BLOCK_TIME)
+endif()
 target_compile_options(dosbox-core PRIVATE -O2 -w -mcpu=cell -mno-altivec
 	"SHELL:-include retro_endianness.h" "SHELL:-include dynarec.h" "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include ps3_compat.h>")
 
@@ -39,6 +45,9 @@ target_include_directories(ps3-dosbox PRIVATE "${COMMON}/include")
 target_compile_options(ps3-dosbox PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-O2 -Wall -Wextra>)
 if(AUTOTEST)
 	target_compile_definitions(ps3-dosbox PRIVATE AUTOTEST)
+endif()
+if(BLOCKTIME)
+	target_compile_definitions(ps3-dosbox PRIVATE BLOCKTIME)
 endif()
 ps3_add_spu_image(ps3-dosbox NAME ps3dosbox_draw SOURCES spu/draw.c LIBS sputhread)
 target_link_options(ps3-dosbox PRIVATE "SHELL:-T ${CMAKE_CURRENT_SOURCE_DIR}/codecache.ld" "SHELL:-T lv2.ld"

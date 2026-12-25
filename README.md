@@ -21,7 +21,7 @@ The older PS3 port, DoPsBox (2011), has only the interpreter and gets slow above
 | Recompiler runs on a real console | 20% | `██████████` 100% |
 | Speed work after console measurements | 15% | `██████████` 100% |
 
-_Last update: 2026-12-25. 0.3.0 on a real console: the 3D rally race shows 39 new pictures per second at about 164000 cycles and full speed, 0.2.0 reached about 74000 cycles._
+_Last update: 2026-12-25. 0.3.0 on a real console: the 3D rally race runs at full speed with about 164000 cycles, 0.2.0 reached about 74000. Work on 60 frames per second goes on._
 <!-- progress:end -->
 
 ## What is tested
@@ -35,9 +35,10 @@ _Last update: 2026-12-25. 0.3.0 on a real console: the 3D rally race shows 39 ne
 | Same game on the console, fixed 20000 cycles, version 0.1.1 against a 0.2.0 build without SPE drawing and flag skipping | race 139 % to 249 % speed, menus 100 % to 183 % | PROVEN (console) |
 | The same race on the console at fixed 50000 cycles, before and after SPE drawing and flag skipping | 128 % to 165 % speed | PROVEN (console) |
 | 0.2.0 with automatic cycles on the console | race 100 % speed at about 74000 cycles, menus 92 to 96 %, returns to the XMB | PROVEN (console) |
-| New pictures per second while driving, by cycles per ms: 75000 / 100000 / 115000 / 160000 | about 20 / 29 / 34 / 49 | PROVEN (PC), INFERRED for the console |
+| Finished game frames per second while driving, by cycles per ms: 160000 / 340000 | 28.7 / 61.1 | PROVEN (PC), counted in the game's own drawing loop |
 | 0.3.0 at fixed 115000 cycles on the console | race about 170 % speed | PROVEN (console) |
-| 0.3.0 with automatic cycles on the console, 640x480, game settings unchanged | race 100 % speed at about 164000 cycles, 39 new pictures per second over 8 seconds; menus 94 % | PROVEN (console) |
+| 0.3.0 with automatic cycles on the console, 640x480, game settings unchanged | race 100 % speed at about 164000 cycles, menus 94 % | PROVEN (console) |
+| The same: finished game frames per second | about 29 to 36, depending on the scene. The 39 given earlier counted half-drawn pictures | INFERRED from the cycles |
 | Sound, keyboard and mouse | not checked by a person | UNKNOWN |
 
 ## Install
