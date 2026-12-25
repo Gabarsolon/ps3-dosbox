@@ -1,28 +1,29 @@
-# Warcraft II demo 1.08, 640x480, mouse
+# The menu comes up later on the console than on a PC, so the keys wait for it.
+# Warcraft II demo 1.08, 640x480, mouse: first map
 dir war2
 folder Warcraft 2 Demo
 program war2.exe
 cycles 60000
-frames 2200
+frames 3600
 key 200 27
-key 380 27
+key 350 27
 key 500 27
-key 620 115
-key 740 110
-key 860 111
-key 1000 13
-key 1180 13
-mouse 1250 60 5 3
-click 1330 1
-mouse 1400 80 -8 -4
-mouse 1550 60 0 12
-click 1650 1
-mouse 1750 60 12 0
-mark 620 intro
-mark 1200 menu
-mark 2190 play
-picture 600
-picture 980
-picture 1400
-picture 1700
-picture 2180
+key 1700 115
+key 1900 110
+key 2100 111
+key 2400 13
+key 2650 13
+mouse 2750 60 5 3
+click 2830 1
+mouse 2850 80 -8 -4
+mouse 3000 60 0 12
+click 3100 1
+mouse 3200 60 12 0
+mark 1690 intro
+mark 2740 menu
+mark 3590 play
+picture 1600
+picture 2390
+picture 2900
+picture 3200
+picture 3580

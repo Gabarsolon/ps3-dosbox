@@ -10,25 +10,30 @@ It needs custom firmware. HEN and other console models have not been tested. If 
 
 ## Games on the console
 
-Measured by an automatic test that starts each game and plays a short part of it, with cycles **max**. Different pictures per second, all at normal game speed:
+Measured by an automatic test that starts each game and plays a short part of it, with cycles **max**. Different pictures that the game draws per second. The TV shows 60 of them at most.
+
+Game speed was 95 to 100 % in these parts. Loading and menus are slower (87 to 98 %) and can stop for up to 0.7 seconds:
 
 | Game | Pictures per second | Remark |
 |---|---:|---|
 | Network Q RAC Rally, 640x480, highest settings | 50 | the game's own limit; measured with 0.4.0 |
-| Quake, 320x200 | 46 | 18 with 0.4.4 |
+| Quake, 320x200 | 47 | 18 with 0.4.4 |
 | Doom | 35 | the game's own limit |
-| Duke Nukem 3D, 320x200 | 55 | |
-| Duke Nukem 3D, 640x480 | 15 | |
+| Duke Nukem 3D, 320x200 | 100 | about 37 with 0.4.4 at 60000 cycles |
+| Duke Nukem 3D, 640x480 | 40 | 17 with 0.4.4 |
 | Commander Keen 4 | 35 | the game's own limit |
+| Tyrian | 35 | the game's own limit; too slow with 0.4.4 |
+| Warcraft II demo, 640x480 | - | full speed; the picture only changes where something moves |
+| Day of the Tentacle demo | 7 | full speed; the introduction is drawn at this pace |
 
 Except for the rally game, these are numbers of the 0.4.5 test build, which is not released yet. The last release is 0.4.4.
 
 <!-- progress:start -->
 ## Progress
 
-![Project progress 91%](docs/progress.svg)
+![Project progress 92%](docs/progress.svg)
 
-**Overall: about 91%** (effort-weighted estimate; the real risk is not evenly spread).
+**Overall: about 92%** (effort-weighted estimate; the real risk is not evenly spread).
 
 | Stage | Weight | Done |
 |---|---:|---|
@@ -36,9 +41,9 @@ Except for the rally game, these are numbers of the 0.4.5 test build, which is n
 | PS3 application (video, sound, input, file list) | 25% | `████████░░` 75.0% |
 | Package build and checks | 5% | `██████████` 100% |
 | Recompiler runs on a real console | 20% | `██████████` 100% |
-| Speed work after console measurements | 15% | `██████████` 95.0% |
+| Speed work after console measurements | 15% | `██████████` 100% |
 
-_Last update: 2026-12-25. On a real console Quake now shows 46 pictures per second instead of 18, Doom and Commander Keen 4 run at their own limit of 35 (0.4.5 test build, not released)._
+_Last update: 2026-12-25. All eight test games run at the speed they should have on a real console. Duke Nukem 3D at 640x480 draws 40 pictures per second instead of 17 (0.4.5 test build, not released)._
 <!-- progress:end -->
 
 ## What is tested

@@ -1,6 +1,6 @@
 {
   "updated": "2026-12-25",
-  "note": "On a real console Quake now shows 46 pictures per second instead of 18, Doom and Commander Keen 4 run at their own limit of 35 (0.4.5 test build, not released).",
+  "note": "All eight test games run at the speed they should have on a real console. Duke Nukem 3D at 640x480 draws 40 pictures per second instead of 17 (0.4.5 test build, not released).",
   "stages": [
     {
       "name": "64-bit PowerPC recompiler, tested against the interpreter",
@@ -25,7 +25,7 @@
     {
       "name": "Speed work after console measurements",
       "weight": 15,
-      "done": 95.0
+      "done": 100
     }
   ]
 }
