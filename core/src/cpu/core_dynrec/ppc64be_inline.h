@@ -123,13 +123,34 @@ static Bit32u dynrec_paged_read(PhysPt addr,Bit32u esp,Bitu size) {
 
 // true: the write is not done, it would change the running block
 static bool dynrec_paged_write(PhysPt addr,Bit32u val,Bit32u esp,Bitu size) {
+	if ((addr&4095)+size>4096) {
+		// over the end of a page: each byte can hit the running block
+		for (Bitu i=0;i<size;i++) if (dynrec_paged_write(addr+(PhysPt)i,val>>(8*i) & 0xFF,esp,1)) return true;
+		return false;
+	}
 	PagedAccess access(addr,size,esp,true);
-	if ((addr&4095)+size<=4096 && !get_tlb_write(addr) && (get_tlb_writehandler(addr)->flags & (PFLAG_HASCODE16|PFLAG_HASCODE32))) {
+	if (!get_tlb_write(addr) && (get_tlb_writehandler(addr)->flags & (PFLAG_HASCODE16|PFLAG_HASCODE32))) {
 		return size==4 ? mem_writed_checked_drc(addr,val) : size==2 ? mem_writew_checked_drc(addr,(Bit16u)val) : mem_writeb_checked_drc(addr,(Bit8u)val);
 	}
+	if (!get_tlb_write(addr)) return PAGING_InitAndWrite(addr,val,size);
 	if (size==4) mem_writed(addr,val);
 	else if (size==2) mem_writew(addr,(Bit16u)val);
 	else mem_writeb(addr,(Bit8u)val);
+	return false;
+}
+
+/*
+	The same from a scheduled block. It cannot stop here if it changes its own code,
+	because its registers are not exact. So it goes on to its end with the old code,
+	and from then on blocks that start there are not scheduled.
+*/
+static Bit8u dyn_exact[4096];
+static bool dynrec_scheduled_write(PhysPt addr,Bit32u val,Bit32u esp,Bitu size) {
+	if (GCC_LIKELY(!dynrec_paged_write(addr,val,esp,size))) return false;
+	dyn_exact[(SegPhys(cs)+reg_eip)&4095] = 1;
+	// (each try has removed the blocks in the way)
+	while (dynrec_paged_write(addr,val,esp,size)) {}
+	cpu.exception.which = 0;
 	return false;
 }
 
@@ -417,10 +438,10 @@ static void dyn_fill_slow_paths(void) {
 			cache_addd(0x48000001 | ((mir_reload_addr-ppc_addr32(cache.pos)) & 0x03FFFFFC)); // bl reload
 		} else {
 			const bool read = slow.kind==SLOW_READ;
-			const bool paged = dyn_flat && !dyn_linear;
+			const bool paged = dyn_flat && (!dyn_linear || (slow.moved && !read));
 			void* func;
 			if (paged) {
-				func = read ? (void*)&dynrec_paged_read : (void*)&dynrec_paged_write;
+				func = read ? (void*)&dynrec_paged_read : slow.moved ? (void*)&dynrec_scheduled_write : (void*)&dynrec_paged_write;
 				if (!read) {
 					gen_mov_regs(FC_OP2, slow.val);
 					if (slow.size==2) gen_extend_word(false, FC_OP2);
@@ -601,16 +622,35 @@ static void dyn_return_indirect(void) {
 	changes, the block is translated again.
 */
 
+// A byte that decides about the flags. The scanner does not look at addresses and
+// other numbers, so these may be ones that the program changes.
+static bool dyn_scan_changed;
+static Bit8u dyn_scan_byte(PhysPt p) {
+	const Bitu index = decode.page.index+(p-decode.code);
+	if (decode.page.invmap && index<4096 && decode.page.invmap[index]) dyn_scan_changed = true;
+	return mem_readb(p);
+}
+
+// Makes the next byte a part of the block. A number that changes does not end the block.
+static void dyn_cover_byte(void) {
+	if (decode.page.invmap && decode.page.index<4096 && decode.page.invmap[decode.page.index]) {
+		decode_increase_wmapmask(1);
+		decode.code++;
+		decode.page.index++;
+	} else decode_fetchb();
+}
+
 // Looks at the instructions from p to end; used: how many bytes decided it.
 static FlagsNeeded dyn_scan_flags(PhysPt p,PhysPt end,Bitu &used) {
 	const PhysPt start = p;
 	FlagsNeeded needed = FLAGS_ALL;
+	dyn_scan_changed = false;
 	for (Bitu n=0;n<16;n++) {
 		bool op32 = cpu.code.big, ad32 = cpu.code.big;
 		Bit8u b;
 		for (;;) {
 			if (p>=end) goto done;
-			b = mem_readb(p++);
+			b = dyn_scan_byte(p++);
 			if (b==0x66) op32 = !cpu.code.big;
 			else if (b==0x67) ad32 = !cpu.code.big;
 			else if (b!=0x26 && b!=0x2E && b!=0x36 && b!=0x3E && b!=0x64 && b!=0x65) break;
@@ -620,13 +660,13 @@ static FlagsNeeded dyn_scan_flags(PhysPt p,PhysPt end,Bitu &used) {
 		Bit8u b2 = 0;
 		if (b==0x0F) {
 			if (p>=end) goto done;
-			b2 = mem_readb(p++);
+			b2 = dyn_scan_byte(p++);
 			if (b2==0xA4 || b2==0xAC || b2==0xBA) imm = 1; // double shifts can keep the flags, bit tests keep some
 			else if (b2!=0xA5 && b2!=0xAD && b2!=0xA3 && b2!=0xAB && b2!=0xB3 && b2!=0xBB && b2!=0xB6 && b2!=0xB7 && b2!=0xBE && b2!=0xBF && b2!=0xAF) goto done;
 			modrm = true;
 		} else if (b<0x40) {
-			if ((b&7)>5 || (b>>3)==2 || (b>>3)==3) goto done;	// adc and sbb read the carry
-			needed = FLAGS_NONE;
+			if ((b&7)>5) goto done;
+			needed = (b>>3)==2 || (b>>3)==3 ? FLAGS_CARRY : FLAGS_NONE;	// adc and sbb read the carry
 			goto done;
 		} else if (b<0x50) { // inc, dec
 			needed = FLAGS_CARRY;
@@ -639,10 +679,11 @@ static FlagsNeeded dyn_scan_flags(PhysPt p,PhysPt end,Bitu &used) {
 		case 0x80: case 0x81: case 0x83: case 0xF6: case 0xF7: case 0xC0: case 0xC1:
 		case 0xD0: case 0xD1: case 0xFE: case 0xFF: {
 			if (p>=end) goto done;
-			const Bitu reg = (mem_readb(p)>>3)&7;
+			const Bitu reg = (dyn_scan_byte(p)>>3)&7;
 			modrm = true;
 			if (b<=0x83) {
-				if (reg!=2 && reg!=3) { needed = FLAGS_NONE; p++; }
+				needed = reg==2 || reg==3 ? FLAGS_CARRY : FLAGS_NONE;
+				p++;
 				goto done;
 			}
 			if (b==0xF6 || b==0xF7) {
@@ -653,7 +694,7 @@ static FlagsNeeded dyn_scan_flags(PhysPt p,PhysPt end,Bitu &used) {
 				if (reg>=2) goto done;	// rol and ror keep some flags
 			} else if (b==0xC0 || b==0xC1) {
 				// shl, shr, sar of a register by a constant other than 0
-				if (reg>=4 && (mem_readb(p)>>6)==3 && p+1<end && (mem_readb(p+1)&31)) { needed = FLAGS_NONE; p += 2; goto done; }
+				if (reg>=4 && (dyn_scan_byte(p)>>6)==3 && p+1<end && (dyn_scan_byte(p+1)&31)) { needed = FLAGS_NONE; p += 2; goto done; }
 				if (reg==2 || reg==3) goto done;
 				imm = 1;
 			} else if (b==0xFE || b==0xFF) {
@@ -684,13 +725,13 @@ static FlagsNeeded dyn_scan_flags(PhysPt p,PhysPt end,Bitu &used) {
 		}
 		if (modrm) {
 			if (p>=end) goto done;
-			const Bit8u m = mem_readb(p++);
+			const Bit8u m = dyn_scan_byte(p++);
 			const Bitu mod = m>>6, rm = m&7;
 			if (mod!=3) {
 				if (ad32) {
 					if (rm==4) {
 						if (p>=end) goto done;
-						if ((mem_readb(p++)&7)==5 && mod==0) imm += 4;
+						if ((dyn_scan_byte(p++)&7)==5 && mod==0) imm += 4;
 					} else if (rm==5 && mod==0) imm += 4;
 					if (mod==1) imm += 1;
 					if (mod==2) imm += 4;
@@ -722,11 +763,8 @@ static FlagsNeeded dyn_flags_needed_next(void) {
 	const Bitu left = 4096-decode.page.index;
 	Bitu used;
 	const FlagsNeeded needed = dyn_scan_flags(decode.code,decode.code+(left<48 ? left : 48),used);
-	if (needed==FLAGS_ALL) return FLAGS_ALL;
-	if (decode.page.invmap) {
-		for (Bitu i=0;i<used;i++) if (decode.page.invmap[decode.page.index+i]) return FLAGS_ALL;
-	}
-	while (used--) decode_fetchb();	// a part of the block now
+	if (needed==FLAGS_ALL || dyn_scan_changed) return FLAGS_ALL;
+	while (used--) dyn_cover_byte();	// a part of the block now
 	return needed;
 }
 

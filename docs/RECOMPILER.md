@@ -51,6 +51,17 @@ In the rally game this takes about 4.4 PowerPC instructions per DOS instruction 
 
 SETcc no longer leaves the generated code, so interrupts come at slightly different times than in 0.2.0. Pictures of a test run can therefore differ from that version. With the old timing imitated, all compared pictures were the same.
 
+## Programs that change their own code
+
+Many inner loops of DOS games (Duke Nukem 3D at 640x480, for example) write numbers into their own instructions: steps, table addresses, shift counts.
+
+- The page handler counts for each byte how often it changed. Only bytes that got another value count, not their neighbours in the same write.
+- An instruction whose 32-bit address or immediate has changed before reads this number from the code each time (`ins.disp_host`, `ins.imm_host`). A new change of these bytes then does not discard the block.
+- The scanner for needed flags does not look at such numbers, so they do not force the flags into memory.
+- `adc` and `sbb` of all sizes take the carry from the registers and hand it on to the next `adc`, `sbb`, `jc` or `jnc`.
+- A block that changes its own opcodes is left at once and translated again. This also works if the block goes over the end of a page, if the write does, and with paging if the program writes through a second linear address. The random programs of `gen_cpu_test.py` found faults in all three cases; they were also in 0.4.4 and in the original DOSBox core. No fault in a game is known from them.
+- A scheduled block cannot stop at a write. If the translator sees that a block writes to itself, the block is not scheduled. If it happens anyway, through a register, the block goes on to its end with the old code once, and later blocks at this address are not scheduled.
+
 ## Order of the instructions
 
 The PPE starts instructions strictly in order, up to two per cycle. A simple result is ready after 2 cycles, a loaded value after 5, and reading a value that was just stored costs about 50. `ppc64be_sched.h` goes over each finished block of a flat program and, for every stretch without jumps:
@@ -62,7 +73,7 @@ The PPE starts instructions strictly in order, up to two per cycle. A simple res
 - gives temporary values other registers and orders everything by the longest way to the end;
 - loads before the address check is finished. The address is cut to the size of the guest memory first, and the memory is allocated large enough, so this load is always valid.
 
-The guest registers are not exact at each memory access then. That is safe because no access raises an exception in these blocks: without paging none can, and with paging the handler runs inside the access. One case is left: a write that changes the running block stops it at once and needs exact registers. A stretch with a write to a known address inside its own block therefore stays as it was. A write to its own block through a register is not recognized (no program that does this is known). The test for "running block" uses EIP, so the code for rare cases stores EIP before a write; until 0.4.3 it did not, and Duke Nukem 3D quit.
+The guest registers are not exact at each memory access then. That is safe because no access raises an exception in these blocks: without paging none can, and with paging the handler runs inside the access. One case is left: a write that changes the running block, see above. The test for "running block" uses EIP, so the code for rare cases stores EIP before a write; until 0.4.3 it did not, and Duke Nukem 3D quit.
 
 The code for rare cases saves the temporary registers that the stretch chose itself. A temporary register from before the stretch is lost behind the first such access and must not be read again; until 0.4.3 it was, and Doom drew wrong textures. If there are not enough registers, the stretch is tried again with less sharing, then in the old order, and else stays as it was (about 3 % of the executed code in the rally game).
 

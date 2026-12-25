@@ -33,9 +33,9 @@ static void dynrec_store_flags(Bit32u r24,Bit32u r25,Bit32u r26,Bit32u r28) {
 		Bitu size = 4;
 		switch (type) {
 		case t_ADDb: case t_ORb: case t_ANDb: case t_SUBb: case t_XORb: case t_CMPb: case t_TESTb:
-		case t_SHLb: case t_SHRb: case t_SARb: case t_NEGb: size = 1; break;
+		case t_ADCb: case t_SBBb: case t_SHLb: case t_SHRb: case t_SARb: case t_NEGb: size = 1; break;
 		case t_ADDw: case t_ORw: case t_ANDw: case t_SUBw: case t_XORw: case t_CMPw: case t_TESTw:
-		case t_SHLw: case t_SHRw: case t_SARw: case t_NEGw: size = 2; break;
+		case t_ADCw: case t_SBBw: case t_SHLw: case t_SHRw: case t_SARw: case t_NEGw: size = 2; break;
 		}
 		Bit32u var1 = r24, var2 = r25, res = r24;
 		switch (type) {
@@ -49,8 +49,8 @@ static void dynrec_store_flags(Bit32u r24,Bit32u r25,Bit32u r26,Bit32u r28) {
 		case t_SARw: res = (Bit32u)((Bit32s)(Bit16s)r24>>r25); break;
 		case t_SARd: res = (Bit32u)((Bit32s)r24>>r25); break;
 		case t_NEGb: case t_NEGw: case t_NEGd: res = 0-r24; break;
-		case t_ADCd: res = r24+r25+carry; lflags.oldcf = carry; break;
-		case t_SBBd: res = r24-(r25+carry); lflags.oldcf = carry; break;
+		case t_ADCb: case t_ADCw: case t_ADCd: res = r24+r25+carry; lflags.oldcf = carry; break;
+		case t_SBBb: case t_SBBw: case t_SBBd: res = r24-(r25+carry); lflags.oldcf = carry; break;
 		case t_DSHLd: case t_DSHRd: res = r26; break;	// only needed without a later inc or dec
 		}
 		const bool shift = (type>=t_SHLb && type<=t_SARd) || type==t_DSHLd || type==t_DSHRd;
@@ -121,6 +121,9 @@ enum {
 static PhysPt dyn_scanned;	// end of the code that decided about flags
 static const Bit8u* dyn_keep_from;	// the scheduler leaves this part alone
 static const Bit8u* dyn_keep_to;
+static Bit32u dyn_writes[32];		// linear addresses that this block writes to, if known
+static Bitu dyn_writes_used;
+static bool dyn_writes_unknown;		// an instruction across a page end may write anywhere
 
 static void dyn_direct_start(void) {
 	dyn_flat = dyn_is_flat();
@@ -132,12 +135,14 @@ static void dyn_direct_start(void) {
 	dyn_flags.state = FLAGS_UNKNOWN;
 	dyn_scanned = decode.code_start;
 	dyn_keep_from = dyn_keep_to = 0;
+	dyn_writes_used = 0;
+	dyn_writes_unknown = false;
 	fp_start_block();
 }
 
 // code that was looked at belongs to the block: if it changes, the block goes
 static void dyn_cover_scanned(void) {
-	while (decode.code<dyn_scanned) decode_fetchb();
+	while (decode.code<dyn_scanned) dyn_cover_byte();
 }
 
 // did this instruction, translated by the decoder, change DS or SS?
@@ -214,6 +219,16 @@ static struct {
 	Bitu scale;
 	Bit32u disp;
 	Bit32u imm;
+	/*
+		Some programs change the numbers inside their own instructions (Duke Nukem 3D
+		in its drawing loops). If only the displacement (4 bytes) or the immediate has
+		been changed before, direct_decode() returns false and patched is true: the
+		instruction can be translated with numbers that are read each time. 0: the
+		number is a constant, otherwise its host address.
+	*/
+	Bitu disp_at,disp_size,imm_at,imm_size;
+	bool patched;
+	Bit32u disp_host,imm_host;
 } ins;
 
 static Bit32u direct_fetch(Bitu size) {
@@ -225,8 +240,24 @@ static Bit32u direct_fetch(Bitu size) {
 
 // Decode the instruction at decode.code. false: not for us. op is right then
 // too if there is one.
+static bool direct_decode(void);
+
+// the instructions that use direct_imm()
+static bool direct_changing_imm(void) {
+	const Bitu op = ins.op;
+	switch (op) {
+	case 0x80: case 0x81: case 0x82: case 0x83: case 0xA8: case 0xA9: case 0xC6: case 0xC7: return true;
+	case 0xC0: case 0xC1: return ins.size==4 && op==0xC1 && ins.reg!=2 && ins.reg!=3;	// not rcl, rcr
+	case 0xF6: case 0xF7: return ins.reg==0;
+	default: return op<0x40 || (op>=0xB0 && op<=0xBF);
+	}
+}
+
 static bool direct_decode(void) {
 	ins.op = 0x200;
+	ins.patched = false;
+	ins.disp_size = ins.imm_size = 0;
+	ins.disp_host = ins.imm_host = 0;
 	if (decode.page.index>=4096) return false;
 	Bitu avail = 4096-decode.page.index;
 	if (avail>16) avail = 16;
@@ -328,25 +359,69 @@ static bool direct_decode(void) {
 					disp = 2;
 				}
 			}
+			ins.disp_at = ins.len;
+			ins.disp_size = disp;
 			ins.disp = direct_fetch(disp);
 			if (disp==1) ins.disp = (Bit32u)(Bit32s)(Bit8s)ins.disp;
 		}
 	} else ins.mod = 3;
+	ins.imm_at = ins.len;
+	ins.imm_size = imm;
 	ins.imm = direct_fetch(imm);
 	if (op>=0xA0 && op<=0xA3) {
 		ins.disp = ins.imm;
 		ins.mod = 0;
+		ins.disp_at = ins.imm_at;
+		ins.disp_size = imm;
+		ins.imm_size = 0;
 	}
 	if (ins.len>avail) return false;
 	if (decode.page.invmap) {
-		for (Bitu i=0;i<ins.len;i++) if (decode.page.invmap[decode.page.index+i]) return false;
+		bool changed = false,disp = false,imm = false;
+		for (Bitu i=0;i<ins.len;i++) if (decode.page.invmap[decode.page.index+i]) {
+			changed = true;
+			if (i-ins.disp_at<ins.disp_size && ins.disp_size) disp = true;
+			else if (i-ins.imm_at<ins.imm_size && ins.imm_size) imm = true;
+			else return false;
+		}
+		if (changed) {
+			const HostPt code = get_tlb_read(decode.code);
+			if (!code || (disp && ins.disp_size!=4) || (imm && !direct_changing_imm())) return false;
+			if (disp) ins.disp_host = ppc_addr32(code+decode.code+ins.disp_at);
+			if (imm) ins.imm_host = ppc_addr32(code+decode.code+ins.imm_at);
+			ins.patched = true;
+			return false;
+		}
 	}
 	return true;
 }
 
 static void direct_accept(void) {
-	for (Bitu i=0;i<ins.len;i++) decode_fetchb();
+	for (Bitu i=0;i<ins.len;) {
+		Bitu size = 0;
+		if (ins.disp_host && i==ins.disp_at) size = ins.disp_size;
+		if (ins.imm_host && i==ins.imm_at) size = ins.imm_size;
+		if (size) {
+			// a change here does not end the block
+			decode_increase_wmapmask(size);
+			decode.code += size;
+			decode.page.index += size;
+			i += size;
+		} else {
+			decode_fetchb();
+			i++;
+		}
+	}
 	fuse.kind = FUSE_NONE;
+}
+
+// the immediate operand, with sign if it is shorter than the operand
+static void direct_imm(HostReg d,Bit32u imm) {
+	if (!ins.imm_host) ppc_li(d, imm);
+	else if (ins.imm_size==1) {
+		gen_mov_byte_to_reg_low(d, (void*)(Bitu)ins.imm_host);
+		if (ins.op==0x83) ppc_extsb(d, d);
+	} else gen_mov_LE_word_to_reg(d, (void*)(Bitu)ins.imm_host, ins.imm_size==4);
 }
 
 // address of the memory operand
@@ -375,7 +450,13 @@ static HostReg direct_ea(bool with_segment=true) {
 			acc = FC_ADDR;
 		} else acc = b;
 	}
-	if (!ins.ad32) {
+	if (ins.disp_host) {
+		gen_mov_LE_word_to_reg(HOST_R8, (void*)(Bitu)ins.disp_host, true);
+		if (acc>=0) ppc_add(FC_ADDR, (HostReg)acc, HOST_R8);
+		else ppc_mr(FC_ADDR, HOST_R8);
+		if (start) ppc_addi(FC_ADDR, FC_ADDR, start);
+		acc = FC_ADDR;
+	} else if (!ins.ad32) {
 		if (acc<0) ppc_li(FC_ADDR, ins.disp&0xFFFF);
 		else {
 			if (ins.disp) {
@@ -407,7 +488,15 @@ static void direct_read(HostReg ea,HostReg dst,Bitu size) {
 	dyn_linear_read(ea, dst, size, clean);
 }
 
+// remember the address of a write that does not depend on registers
+static void direct_note_write(void) {
+	if (ins.mod==3 || ins.base>=0 || ins.index>=0) return;
+	if (dyn_writes_used<32) dyn_writes[dyn_writes_used++] = ins.disp+Segs.phys[ins.seg<0 ? DRC_SEG_DS : ins.seg];
+	else dyn_writes_unknown = true;
+}
+
 static void direct_write(HostReg ea,HostReg val,Bitu size) {
+	direct_note_write();
 	if (!dyn_inline_write(ea, val, size)) E_Exit("DYNREC: too many memory accesses");
 }
 
@@ -443,10 +532,7 @@ static FlagsNeeded direct_needed(PhysPt p) {
 	const Bitu left = 4096-index;
 	Bitu used;
 	const FlagsNeeded needed = dyn_scan_flags(p,p+(left<48 ? left : 48),used);
-	if (needed==FLAGS_ALL) return FLAGS_ALL;
-	if (decode.page.invmap) {
-		for (Bitu i=0;i<used;i++) if (decode.page.invmap[index+i]) return FLAGS_ALL;
-	}
+	if (needed==FLAGS_ALL || dyn_scan_changed) return FLAGS_ALL;
 	if (p+used>dyn_scanned) dyn_scanned = p+used;
 	return needed;
 }
@@ -782,7 +868,7 @@ static void direct_alu_op(int op,HostReg d,HostReg a,HostReg b,bool b_imm,Bit32u
 // Can adc and sbb take the carry from the registers?
 static bool direct_has_carry(void) {
 	return dyn_flags.state==FLAGS_IN_REGISTERS &&
-		(dyn_flags.kind==FUSE_LOGIC || dyn_flags.kind==FUSE_CARRY || ((dyn_flags.kind==FUSE_ADD || dyn_flags.kind==FUSE_SUB) && dyn_flags.size==4));
+		(dyn_flags.kind==FUSE_LOGIC || dyn_flags.kind==FUSE_CARRY || dyn_flags.kind==FUSE_ADD || dyn_flags.kind==FUSE_SUB);
 }
 
 // carry of an addition or subtraction to r5: both times r24 is below r25
@@ -791,10 +877,18 @@ static void direct_carry(void) {
 		ppc_rlwinm(HOST_R5, HOST_R28, 15, 31, 31);
 		return;
 	}
-	ppc_rlwinm(HOST_R5, HOST_R24, 0, 0, 31);
-	ppc_rlwinm(HOST_R6, HOST_R25, 0, 0, 31);
+	const Bitu first = 32-dyn_flags.size*8;	// there may be rubbish above the size
+	ppc_rlwinm(HOST_R5, HOST_R24, 0, first, 31);
+	ppc_rlwinm(HOST_R6, HOST_R25, 0, first, 31);
 	ppc_sub(HOST_R5, HOST_R5, HOST_R6);
 	cache_addd((30u<<26)|((Bit32u)HOST_R5<<21)|((Bit32u)HOST_R5<<16)|(1u<<11)|(31u<<6)|(1u<<5)); // rldicl r5,r5,1,63
+}
+
+// Is the next instruction jc or jnc?
+static bool direct_carry_jump(void) {
+	if (decode.page.index>=4096-6) return false;
+	const Bit8u b = dyn_scan_byte(decode.code);
+	return (b&0xFE)==0x72 || (b==0x0F && (dyn_scan_byte(decode.code+1)&0xFE)==0x82);
 }
 
 // The two-operand instructions. The first operand is general register dst or
@@ -805,12 +899,16 @@ static bool direct_alu(int op,Bitu size,int dst,int src,bool b_imm,Bit32u imm,Bi
 	const bool carry = op==ALU_ADC || op==ALU_SBB;
 	const bool compare = op==ALU_CMP || op==ALU_TEST;
 	const int kind = op==ALU_ADD ? FUSE_ADD : op==ALU_SUB || op==ALU_CMP ? FUSE_SUB : FUSE_LOGIC;
-	if (carry && (size!=4 || !direct_has_carry())) return false;
+	if (carry && !direct_has_carry()) return false;
 	FlagPlan plan;
+	bool only_carry = false,new_carry = false;	// for adc and sbb: what comes next reads the carry
 	if (carry) {
 		direct_accept();
 		InvalidateFlags();
-		plan = direct_needed(decode.code)==FLAGS_NONE ? PLAN_NONE : PLAN_REGISTERS;
+		const FlagsNeeded needed = direct_needed(decode.code);
+		plan = needed==FLAGS_NONE ? PLAN_NONE : PLAN_REGISTERS;
+		only_carry = needed==FLAGS_CARRY;
+		new_carry = only_carry || direct_carry_jump();
 	} else {
 		direct_accept();
 		plan = direct_plan(kind, left);
@@ -832,6 +930,11 @@ static bool direct_alu(int op,Bitu size,int dst,int src,bool b_imm,Bit32u imm,Bi
 			} else b = direct_get((Bitu)src, size, FC_OP2);
 		}
 		a = direct_get((Bitu)dst, size, FC_OP1);
+	}
+	if (b_imm && ins.imm_host) {
+		direct_imm(FC_OP2, imm);
+		b = FC_OP2;
+		b_imm = false;
 	}
 	const HostReg d = dst>=0 && size==4 ? HOST_MIR(dst) : FC_OP1;
 
@@ -863,16 +966,39 @@ static bool direct_alu(int op,Bitu size,int dst,int src,bool b_imm,Bit32u imm,Bi
 	if (carry) {
 		const bool any = dyn_flags.kind!=FUSE_LOGIC;
 		if (any) direct_carry();
-		if (plan==PLAN_REGISTERS) {
+		if (new_carry) {
+			// with the numbers cut to their size, the bit above the result is the carry
+			const Bitu first = 32-size*8;
+			if (b_imm) ppc_li(HOST_R0, imm);
+			ppc_rlwinm(HOST_R0, b_imm ? HOST_R0 : b, 0, first, 31);
+			ppc_rlwinm(HOST_R6, a, 0, first, 31);
+			if (!only_carry) {
+				ppc_mr(HOST_R24, a);
+				ppc_mr(HOST_R25, HOST_R0);
+			}
+			direct_flags_type(FUSE_NONE, size, type);
+			if (any && !only_carry) ppc_rlwimi(HOST_R28, HOST_R5, 16, 15, 15);
+			if (op==ALU_ADC) ppc_add(HOST_R6, HOST_R6, HOST_R0);
+			else ppc_sub(HOST_R6, HOST_R6, HOST_R0);
+			if (any) {
+				if (op==ALU_ADC) ppc_add(HOST_R6, HOST_R6, HOST_R5);
+				else ppc_sub(HOST_R6, HOST_R6, HOST_R5);
+			}
+			ppc_mr(d, HOST_R6);
+			if (size==4) cache_addd((30u<<26)|((Bit32u)HOST_R6<<21)|((Bit32u)HOST_R6<<16)|(0u<<11)|(32u&31)<<6|(1u<<5)|(1u<<1)); // rldicl r6,r6,32,32
+			direct_new_carry(HOST_R6, size==4 ? 0 : size*8);
+		} else if (plan==PLAN_REGISTERS) {
 			ppc_mr(HOST_R24, a);
 			if (b_imm) ppc_li(HOST_R25, imm); else ppc_mr(HOST_R25, b);
 			direct_flags_type(FUSE_NONE, size, type);
 			if (any) ppc_rlwimi(HOST_R28, HOST_R5, 16, 15, 15);
 		}
-		direct_alu_op(op==ALU_ADC ? ALU_ADD : ALU_SUB, d, a, b, b_imm, imm);
-		if (any) {
-			if (op==ALU_ADC) ppc_add(d, d, HOST_R5);
-			else ppc_sub(d, d, HOST_R5);
+		if (!new_carry) {
+			direct_alu_op(op==ALU_ADC ? ALU_ADD : ALU_SUB, d, a, b, b_imm, imm);
+			if (any) {
+				if (op==ALU_ADC) ppc_add(d, d, HOST_R5);
+				else ppc_sub(d, d, HOST_R5);
+			}
 		}
 	} else {
 		// after a write to memory r3 may be gone
@@ -1015,7 +1141,10 @@ static bool direct_shift(Bitu op,Bitu size,int dst,int count,Bitu left) {
 	}
 	const Bitu bits = size*8;
 	if (count<0) {
-		ppc_rlwinm(HOST_R0, mir_use(DRC_REG_ECX), 0, 27, 31);
+		if (ins.imm_host) {
+			direct_imm(HOST_R5, 0);
+			ppc_rlwinm(HOST_R0, HOST_R5, 0, 27, 31);
+		} else ppc_rlwinm(HOST_R0, mir_use(DRC_REG_ECX), 0, 27, 31);
 		if (op==SHIFT_ROR) EXT_OP(HOST_R0, HOST_R0, 0, 104, 0);         // neg r0,r0
 		if (maybe) {
 			IMM_OP(11, 0, HOST_R0, 0);                                  // cmpwi r0,0
@@ -1278,15 +1407,15 @@ static bool direct_mov(void) {
 		direct_accept();
 		if (ins.mod==3) {
 			if (size==4) {
-				ppc_li(HOST_MIR(ins.rm), ins.imm);
+				direct_imm(HOST_MIR(ins.rm), ins.imm);
 				mir_written((int)ins.rm);
 			} else {
-				ppc_li(FC_OP1, ins.imm);
+				direct_imm(FC_OP1, ins.imm);
 				direct_put(ins.rm, size, FC_OP1);
 			}
 		} else {
 			const HostReg ea = direct_ea();
-			ppc_li(FC_OP1, ins.imm);
+			direct_imm(FC_OP1, ins.imm);
 			direct_write(ea, FC_OP1, size);
 		}
 		return true;
@@ -1317,13 +1446,13 @@ static bool direct_mov(void) {
 	default: // B0-BF
 		direct_accept();
 		if (op<0xB8) {
-			ppc_li(FC_OP1, ins.imm);
+			direct_imm(FC_OP1, ins.imm);
 			direct_put(op&7, 1, FC_OP1);
 		} else if (size==4) {
-			ppc_li(HOST_MIR(op&7), ins.imm);
+			direct_imm(HOST_MIR(op&7), ins.imm);
 			mir_written((int)(op&7));
 		} else {
-			ppc_li(FC_OP1, ins.imm);
+			direct_imm(FC_OP1, ins.imm);
 			direct_put(op&7, 2, FC_OP1);
 		}
 		return true;
@@ -1495,7 +1624,7 @@ static int direct_translate(Bitu left) {
 			direct_put(DRC_REG_EDX, 2, HOST_R3);
 		}
 		return 1;
-	case 0xC0: case 0xC1: return direct_shift(ins.reg, s, rm, (int)(ins.imm&31), left);
+	case 0xC0: case 0xC1: return direct_shift(ins.reg, s, rm, ins.imm_host ? -1 : (int)(ins.imm&31), left);
 	case 0xD0: case 0xD1: return direct_shift(ins.reg, s, rm, 1, left);
 	case 0xD3: return direct_shift(ins.reg, s, rm, -1, left);
 	case 0x1A4: case 0x1AC: {
@@ -1673,10 +1802,12 @@ static int dyn_direct(Bitu left) {
 				if (known && dyn_flat && slow_paths_used<120) {
 					if (fp_instruction()) return 1;
 				} else fp_unknown();
-			} else if (known && slow_paths_used<120) {
+			} else if ((known || ins.patched) && slow_paths_used<120) {
 				const int done = direct_translate(left);
 				if (done) return done;
 			}
+			if (decode.page.index+ins.len>4096) dyn_writes_unknown = true;
+			else if (ins.modrm || (ins.op>=0xA2 && ins.op<=0xA3)) direct_note_write();
 			ins.modrm = ins.modrm && known;
 #ifdef DRC_BLOCK_LOG
 			if (drc_block_log) fprintf(drc_block_log,"%s %u %x %x %x\n",direct_keeps_flags() ? "K" : "G",(unsigned)drc_blocks,(unsigned)ins.op,(unsigned)(ins.modrm ? ins.reg : 0),(unsigned)decode.code);
@@ -1687,7 +1818,10 @@ static int dyn_direct(Bitu left) {
 			}
 		}
 	}
-	if (ins.op==0x200) fp_unknown();	// at the end of a page
+	if (ins.op==0x200) {	// at the end of a page
+		fp_unknown();
+		dyn_writes_unknown = true;
+	}
 	fp_flush();
 #ifdef DRC_BLOCK_LOG
 	if (drc_block_log && ((ins.op>=0x70 && ins.op<=0x7F) || ins.op>=0x180)) fprintf(drc_block_log,"J %u %x %x %x\n",(unsigned)drc_blocks,(unsigned)ins.op,(unsigned)(dyn_flags.state*256+dyn_flags.kind),(unsigned)decode.code);

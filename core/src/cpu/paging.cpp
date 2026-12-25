@@ -309,20 +309,29 @@ public:
 	}
 	bool writeb_checked(PhysPt addr,Bitu val) {
 		if (InitPageCheckOnly(addr,true)) {
-			mem_writeb(addr,val);
-			return false;
+			// the page may have code, maybe that of the running block
+			const Bitu needs_reset=InitPage(addr,true);
+			const bool stop=mem_writeb_checked(addr,val);
+			InitPageUpdateLink(needs_reset,addr);
+			return stop;
 		} else return true;
 	}
 	bool writew_checked(PhysPt addr,Bitu val) {
 		if (InitPageCheckOnly(addr,true)) {
-			mem_writew(addr,val);
-			return false;
+			// the page may have code, maybe that of the running block
+			const Bitu needs_reset=InitPage(addr,true);
+			const bool stop=mem_writew_checked(addr,val);
+			InitPageUpdateLink(needs_reset,addr);
+			return stop;
 		} else return true;
 	}
 	bool writed_checked(PhysPt addr,Bitu val) {
 		if (InitPageCheckOnly(addr,true)) {
-			mem_writed(addr,val);
-			return false;
+			// the page may have code, maybe that of the running block
+			const Bitu needs_reset=InitPage(addr,true);
+			const bool stop=mem_writed_checked(addr,val);
+			InitPageUpdateLink(needs_reset,addr);
+			return stop;
 		} else return true;
 	}
 	Bitu InitPage(Bitu lin_addr,bool writing) {
@@ -637,6 +646,22 @@ static InitPageUserROHandler init_page_handler_userro;
 
 Bitu PAGING_GetDirBase(void) {
 	return paging.cr3;
+}
+
+// A write to a page that is not in the TLB yet, for the recompiler: page faults are
+// handled inside. true: not done, it would change the running block.
+bool PAGING_InitAndWrite(PhysPt addr,Bit32u val,Bitu size) {
+	PageHandler * handler=get_tlb_writehandler(addr);
+	if (handler!=&init_page_handler) {
+		if (size==4) mem_writed(addr,val);
+		else if (size==2) mem_writew(addr,(Bit16u)val);
+		else mem_writeb(addr,(Bit8u)val);
+		return false;
+	}
+	const Bitu needs_reset=init_page_handler.InitPage(addr,true);
+	const bool stop=size==4 ? mem_writed_checked(addr,val) : size==2 ? mem_writew_checked(addr,(Bit16u)val) : mem_writeb_checked(addr,(Bit8u)val);
+	InitPageUpdateLink(needs_reset,addr);
+	return stop;
 }
 
 bool PAGING_ForcePageInit(Bitu lin_addr) {

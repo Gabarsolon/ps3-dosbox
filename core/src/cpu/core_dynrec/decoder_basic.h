@@ -196,7 +196,8 @@ static bool MakeCodePage(Bitu lin_addr,CodePageHandlerDynRec * &cph) {
 	// initialize the code page handler and add the handler to the memory page
 	cpagehandler->SetupAt(phys_page,handler);
 	MEM_SetPageHandler(phys_page,1,cpagehandler);
-	PAGING_UnlinkPages(lin_page,1);
+	if (paging.enabled) PAGING_ClearTLB();	// the page may have other linear addresses
+	else PAGING_UnlinkPages(lin_page,1);
 	cph=cpagehandler;
 	return false;
 }

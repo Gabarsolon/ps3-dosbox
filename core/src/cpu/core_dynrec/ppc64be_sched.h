@@ -1190,7 +1190,14 @@ static void dyn_schedule(void) {
 	if (++number<from || number>to) return;
 	if (from==to) fprintf(stderr,"block %ld at %x, %d host instructions\n",number,(unsigned)decode.code_start,(int)((cache.pos-decode.block->cache.start)/4));
 #endif
-	if (!dyn_flat) return;
+	if (!dyn_flat || dyn_writes_unknown || dyn_exact[decode.code_start&4095]) return;
+	const Bit32u code_end = decode.code>dyn_scanned ? decode.code : dyn_scanned;
+	for (Bitu i=0;i<dyn_writes_used;i++) {
+		// (with paging, the program can write through another linear address)
+		Bit32u to = dyn_writes[i];
+		if (paging.enabled) to = (decode.code_start&~4095u)+PAGING_GetPhysicalPage(to)-PAGING_GetPhysicalPage(decode.code_start)+(to&4095);
+		if (to+4>decode.code_start && to<code_end) return;
+	}
 	const Bit8u* start = decode.block->cache.start;
 	const Bitu count = (Bitu)(cache.pos-start)/4;
 	if (count>SCH_INPUT-1) return;

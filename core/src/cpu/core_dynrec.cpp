@@ -204,7 +204,8 @@ CacheBlockDynRec * LinkBlocks(BlockReturn ret) {
 #ifdef DRC_DIRECT
 		if (block && block->flat && !(cache.block.running->flat && cache.block.running->base==block->base && cache.block.running->linear==block->linear)) return NULL;
 #endif
-		if (block) { // found it, link the current block to
+		// (a block that has changed its own code is gone already)
+		if (block && cache.block.running->page.handler) { // found it, link the current block to
 			cache.block.running->LinkTo(ret==BR_Link2,block);
 		}
 	}

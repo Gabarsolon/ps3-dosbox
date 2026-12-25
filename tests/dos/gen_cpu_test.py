@@ -275,6 +275,63 @@ def forget(reg):
     return ["xor %s,%s" % (reg, reg)] if flat else []
 
 
+def i_mask():
+    """a carry from a comparison or an addition into adc or sbb, like drawing code that collects a mask"""
+    out = []
+    for _ in range(R.randrange(1, 4)):
+        z = R.choice([8, 8, 8, 16, 32])
+        r, r2 = R.choice(REGS[z]), R.choice(REGS[z])
+        z2 = R.choice([8, 8, 16, 32])
+        a, b = R.choice(REGS[z2]), R.choice(REGS[z2])
+        out += ["%s %s,%s" % (R.choice(["cmp", "cmp", "add", "sub"]), a, R.choice([b, str(R.choice([0xFF, 0x7F, 1, 0, 0x80]))])),
+                "%s %s,%s" % (R.choice(["adc", "adc", "sbb"]), r, R.choice([r, r2, str(R.choice([0, 1, 0x7F, 0xFF]))]))]
+    return out
+
+
+def i_patch():
+    """a loop that changes the numbers inside its own instructions, like fast drawing code"""
+    if bits == 16:
+        return i_alu()
+    top = new_label()
+    out = ["mov ecx,%d" % R.randrange(2, 9), "mov esi,%d" % (DATA + 4 * R.randrange(0, 300)), "mov edx,%d" % imm(), "jmp " + top, top + ":"]
+    work = ["eax", "ebx", "edi", "ebp"]
+    before, body = [], []
+    for _ in range(R.randrange(1, 5)):
+        l, z, r = new_label(), R.choice([8, 32, 32]), R.choice(work)
+        low = R.choice(["al", "bl", "bh", "ah"])
+        k = R.randrange(6)
+        if k == 0:
+            op = R.choice(["add", "add", "sub", "and", "or", "xor", "cmp", "adc", "sbb", "test", "mov"])
+            body += ["%s %s,strict dword %d" % (op, r, imm())]
+            size = 4
+        elif k == 1:
+            op = R.choice(["add", "sub", "and", "or", "xor", "cmp", "adc", "test", "mov"])
+            body += ["%s %s,strict byte %d" % (op, low, R.randrange(256))]
+            size = 1
+        elif k == 2:
+            body += ["%s %s,strict byte 2" % (R.choice(["shr", "shl", "sar", "ror", "rol", "shr"]), R.choice([r, "dword [esi]"]))]
+            size = 1
+        elif k == 3:
+            op = R.choice(["add", "cmp", "mov"])
+            body += ["%s dword [esi+%d],strict dword 7" % (op, 4 * R.randrange(0, 9))]
+            size = 4
+        else:
+            # the changed address: esi, plus a small number in a register
+            b = R.choice(work[:3])
+            body += ["and %s,3Fh" % b]
+            m = "[dword %s+%d]" % (b, DATA + 900)
+            body += [R.choice(["mov %s,%s" % (low, m), "mov %s,%s" % (r, m), "add %s,%s" % (r, m), "mov %s,%s" % (m, low),
+                               "movzx %s,byte %s" % (r, m), "xor %s,[dword %d]" % (r, DATA + 900)])]
+            before += ["mov [gs:%s-4],esi" % l]
+            size = 0
+        body += [l + ":"]
+        if size:
+            before += ["mov [gs:%s-%d],%s" % (l, size, "edx" if size == 4 else "dl"), "rol edx,%d" % R.randrange(1, 31)]
+        if R.random() < 0.3:
+            body += R.choice([["adc eax,0"], ["setc bl"], ["pushfd", "pop edi", "and edi,1"]])
+    return out + before + body + ["add esi,%d" % R.choice([1, 4, 4, 8]), "dec ecx", "jnz " + top, "and edi,3Fh"]
+
+
 def i_missing():
     """takes pages of the data area away; the next access gets a page fault"""
     pages = ["and byte [%d],0FEh" % (0x301000 + 4 * ((DATA >> 12) + R.choice([0, 0, 0, 1, R.randrange(0, 20)]))) for _ in range(R.randrange(1, 4))]
@@ -498,9 +555,9 @@ def i_fpu_moved():
 
 
 SETS = {
-    "int": [i_alu] * 6 + [i_unary] * 2 + [i_shift] * 4 + [i_dshift] + [i_mul] * 2 + [i_div] + [i_mov] * 6 + [i_bits] * 2 + [i_bcd],
+    "int": [i_mask, i_mask, i_alu] * 6 + [i_unary] * 2 + [i_shift] * 4 + [i_dshift] + [i_mul] * 2 + [i_div] + [i_mov] * 6 + [i_bits] * 2 + [i_bcd],
     "string": [i_string] * 4 + [i_copy, i_copy, i_mov, i_alu],
-    "flow": [i_flow] * 5 + [i_stack] * 3 + [i_alu, i_mov],
+    "flow": [i_patch, i_patch, i_flow] * 5 + [i_stack] * 3 + [i_alu, i_mov],
     "fpu": [i_fpu] * 3 + [i_alu],
 }
 if flat:

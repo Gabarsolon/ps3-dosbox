@@ -161,6 +161,12 @@ public:
 				// test if this block is in the range
 				if (start<=block->page.end && end>=block->page.start) {
 					if (ip_point<=block->page.end && ip_point>=block->page.start) is_current_block=true;
+					// the rest of a block that started in another page
+					const CacheBlockDynRec * first=block->hash.index ? NULL : block->crossblock;
+					if (first && first->page.handler) {
+						const Bit32u ip=ip_point+(phys_page<<12)-(first->page.handler->phys_page<<12);
+						if (ip<=first->page.end && ip>=first->page.start) is_current_block=true;
+					}
 					block->Clear();		// clear the block, decrements the write_map accordingly
 				}
 				block=nextblock;
@@ -168,6 +174,21 @@ public:
 			index--;
 		}
 		return is_current_block;
+	}
+
+	// The same for the bytes of a write that change (not 0 in diff). Only these
+	// count as changed before, so a neighbour of such a number stays normal code.
+	bool InvalidateChanged(Bitu addr,Bit32u diff) {
+		while (!(diff&0xFF)) {
+			diff>>=8;
+			addr++;
+		}
+		Bitu end=addr;
+		for (Bitu i=addr;diff;i++,diff>>=8) if (diff&0xFF) {
+			if (invalidation_map[i]<255) invalidation_map[i]++;
+			end=i;
+		}
+		return InvalidateRange(addr,end);
 	}
 
 	// the following functions will clean all cache blocks that are invalid now due to the write
@@ -189,7 +210,7 @@ public:
 			invalidation_map=(Bit8u*)malloc(4096);
 			memset(invalidation_map,0,4096);
 		}
-		invalidation_map[addr]++;
+		if (invalidation_map[addr]<255) invalidation_map[addr]++;
 		InvalidateRange(addr,addr);
 	}
 	void writew(PhysPt addr,Bitu val){
@@ -198,7 +219,8 @@ public:
 			E_Exit("ww:non-readable code page found that is no ROM page");
 		}
 		addr&=4095;
-		if (host_readw(hostmem+addr)==(Bit16u)val) return;
+		const Bit32u old=host_readw(hostmem+addr);
+		if (old==(Bit16u)val) return;
 		host_writew(hostmem+addr,val);
 		// see if there's code where we are writing to
 		if (!host_readw(&write_map[addr])) {
@@ -210,13 +232,7 @@ public:
 			invalidation_map=(Bit8u*)malloc(4096);
 			memset(invalidation_map,0,4096);
 		}
-#if defined(WORDS_BIGENDIAN) || !defined(C_UNALIGNED_MEMORY)
-		host_writew(&invalidation_map[addr],
-			host_readw(&invalidation_map[addr])+0x101);
-#else
-		(*(Bit16u*)&invalidation_map[addr])+=0x101;
-#endif
-		InvalidateRange(addr,addr+1);
+		InvalidateChanged(addr,old^(Bit16u)val);
 	}
 	void writed(PhysPt addr,Bitu val){
 		if (GCC_UNLIKELY(old_pagehandler->flags&PFLAG_HASROM)) return;
@@ -224,7 +240,8 @@ public:
 			E_Exit("wd:non-readable code page found that is no ROM page");
 		}
 		addr&=4095;
-		if (host_readd(hostmem+addr)==(Bit32u)val) return;
+		const Bit32u old=host_readd(hostmem+addr);
+		if (old==(Bit32u)val) return;
 		host_writed(hostmem+addr,val);
 		// see if there's code where we are writing to
 		if (!host_readd(&write_map[addr])) {
@@ -236,13 +253,7 @@ public:
 			invalidation_map=(Bit8u*)malloc(4096);
 			memset(invalidation_map,0,4096);
 		}
-#if defined(WORDS_BIGENDIAN) || !defined(C_UNALIGNED_MEMORY)
-		host_writed(&invalidation_map[addr],
-			host_readd(&invalidation_map[addr])+0x1010101);
-#else
-		(*(Bit32u*)&invalidation_map[addr])+=0x1010101;
-#endif
-		InvalidateRange(addr,addr+3);
+		InvalidateChanged(addr,old^(Bit32u)val);
 	}
 	bool writeb_checked(PhysPt addr,Bitu val) {
 		if (GCC_UNLIKELY(old_pagehandler->flags&PFLAG_HASROM)) return false;
@@ -263,7 +274,7 @@ public:
 				invalidation_map=(Bit8u*)malloc(4096);
 				memset(invalidation_map,0,4096);
 			}
-			invalidation_map[addr]++;
+			if (invalidation_map[addr]<255) invalidation_map[addr]++;
 			if (InvalidateRange(addr,addr)) {
 				cpu.exception.which=SMC_CURRENT_BLOCK;
 				return true;
@@ -291,13 +302,7 @@ public:
 				invalidation_map=(Bit8u*)malloc(4096);
 				memset(invalidation_map,0,4096);
 			}
-#if defined(WORDS_BIGENDIAN) || !defined(C_UNALIGNED_MEMORY)
-			host_writew(&invalidation_map[addr],
-				host_readw(&invalidation_map[addr])+0x101);
-#else
-			(*(Bit16u*)&invalidation_map[addr])+=0x101;
-#endif
-			if (InvalidateRange(addr,addr+1)) {
+			if (InvalidateChanged(addr,host_readw(hostmem+addr)^(Bit16u)val)) {
 				cpu.exception.which=SMC_CURRENT_BLOCK;
 				return true;
 			}
@@ -324,13 +329,7 @@ public:
 				invalidation_map=(Bit8u*)malloc(4096);
 				memset(invalidation_map,0,4096);
 			}
-#if defined(WORDS_BIGENDIAN) || !defined(C_UNALIGNED_MEMORY)
-			host_writed(&invalidation_map[addr],
-				host_readd(&invalidation_map[addr])+0x1010101);
-#else
-			(*(Bit32u*)&invalidation_map[addr])+=0x1010101;
-#endif
-			if (InvalidateRange(addr,addr+3)) {
+			if (InvalidateChanged(addr,host_readd(hostmem+addr)^(Bit32u)val)) {
 				cpu.exception.which=SMC_CURRENT_BLOCK;
 				return true;
 			}
@@ -499,6 +498,9 @@ void CacheBlockDynRec::Clear(void) {
 			fromlink=nextlink;
 		}
 		if (link[ind].to!=&link_blocks[ind]) {
+#if defined(C_TARGETCPU) && (C_TARGETCPU == PPC64BE)
+			if (this==::cache.block.running) PatchLink(ind,0);	// it may still run to its end
+#endif
 			// not linked to the standard linkcode, find the block that links to this block
 			CacheBlockDynRec * * wherelink=&link[ind].to->link[ind].from;
 			while (*wherelink != this && *wherelink) {
