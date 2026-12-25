@@ -898,6 +898,7 @@ static void dyn_schedule(void) {
 		sch.record[first] = (Bit16s)k;
 		for (Bitu i=first+1;i<back;i++) sch.inside[i] = true;
 	}
+	for (const Bit8u* p=dyn_keep_from;p<dyn_keep_to;p+=4) sch.keep[(p-start)/4] = true;
 	SchInfo f;
 	for (Bitu i=0;i<count;i++) {
 		const Bit32u op = sch.in[i], kind = op>>26;

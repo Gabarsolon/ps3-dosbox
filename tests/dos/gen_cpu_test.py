@@ -18,7 +18,7 @@ bits = 32 if flat else int(sys.argv[2])
 DATA = 0x200000 if flat else 0  # where the data area starts
 kind = sys.argv[4] if len(sys.argv) > 4 else "mix"
 R = random.Random(seed * 1000 + bits + flat)
-BLOCKS = int(sys.argv[5]) if len(sys.argv) > 5 else 330
+BLOCKS = int(sys.argv[5]) if len(sys.argv) > 5 else 80 if kind == "pixel" else 330
 
 R32 = ["eax", "ebx", "ecx", "edx", "esi", "edi", "ebp"]
 R16 = [r[1:] for r in R32]
@@ -307,6 +307,85 @@ def i_copy():
             "mov %s,[esi]" % r, "add esi,4", "mov [edi],%s" % r, "add edi,4", "dec ecx", "jnz " + l]
 
 
+def i_pixel():
+    """a row or a column of textured pixels, then a sum over the screen"""
+    l, l2, s = new_label(), new_label(), new_label()
+    out = []
+    src, a, step, step2 = "esi", "eax", "ebx", None
+    kind = R.randrange(4)
+    low = 0x80000 if R.random() < 0.1 else DATA  # a copy below 1 MB
+    if kind == 0:  # two parts of one counter
+        sh, bits_y = R.randrange(20, 31), R.randrange(1, 9)
+        lowbit = R.randrange(4, 12)
+        m = ((1 << bits_y) - 1) << lowbit
+        sh2 = R.randrange(1, lowbit + 1)
+        index = ["mov eax,esi", "mov edx,esi", "shr eax,%d" % sh, "and edx,%d" % m, "shr edx,%d" % sh2, "add eax,ebp"]
+        load = R.choice(["mov al,[edx+eax]", "mov al,[eax+edx+%d]" % R.randrange(-90, 90)])
+    elif kind == 1:  # two counters, steps from memory
+        index = ["mov eax,esi", "mov edx,ebx", "shr eax,24", "shr edx,%d" % R.randrange(16, 22), "mov dl,al"]
+        load = "mov al,[edx+ebp]"
+        step = "[dword %d]" % (DATA + 4 * R.randrange(0, 900) + R.choice([0, 0, 1]))
+        step2 = "[dword %d]" % (DATA + 4 * R.randrange(0, 900))
+    elif kind == 2:  # one part
+        index = ["mov eax,esi", "shr eax,%d" % R.randrange(15, 30)]
+        load = "mov al,[eax+ebp]" if R.random() < 0.7 else "mov al,[ebp+eax+%d]" % R.randrange(200)
+    else:
+        index = ["mov edx,esi", "shr edx,%d" % R.randrange(18, 28)] + (["inc edx"] if R.random() < 0.3 else [])
+        load = "mov al,[edx+ebp]"
+    move = R.choice(["inc edi", "inc edi", "inc edi", "add edi,%d" % R.choice([320, 640, 4, 4096, -640]), "dec edi"])
+    if kind != 1 and R.random() < 0.15:
+        move = "add edi,edx" if "edx" not in " ".join(index) and "edx" not in load else move
+    steps = ["add esi," + step] + (["add ebx," + step2] if step2 else [])
+    if R.random() < 0.1:
+        steps[0] = "add esi,%d" % imm()
+    R.shuffle(steps)
+    n = R.randrange(1, 260)
+    # rows also behind the pattern, over the borders of pages, sometimes on the texture or the steps
+    start = R.choice([DATA + 0x10000 + R.randrange(0x3000)] * 5 + [DATA + 0x10F80 + R.randrange(128), DATA + R.randrange(300, 2600)])
+    if "640" in move or "4096" in move or "320" in move or "edx" in move:
+        start = DATA + 0x90000 + R.randrange(0x3000)
+        n = R.randrange(1, 60)
+    if start < DATA + 0x10000:
+        n = min(n, 200)
+    hole = R.random() < 0.4
+    store = R.choice(["mov [edi],al", "mov [edi],al", "mov [edi+%d],al" % R.choice([1, 5, 300])])
+    if hole:
+        rest = steps + [move]
+        R.shuffle(rest)
+        body = index + rest + [load, "test al,al", "jz short " + l2, store, l2 + ":", "dec ecx"]
+    else:
+        tail = [load, "dec ecx", store] if R.random() < 0.7 else [load, store, "dec ecx"]
+        rest = steps + ([move] if R.random() < 0.7 else [])
+        body = index + rest + tail
+        if move not in rest:
+            body = index + rest + [load, store, move, "dec ecx"]
+    if "edx" in move:
+        out.append("mov edx,%d" % R.choice([1, 3, 640, -640]))
+    # a texture with holes
+    out += ["mov edi,%d" % (start), "mov ecx,%d" % n, "mov esi,%d" % imm(), "mov ebp,%d" % (low + R.randrange(100, 1500))]
+    if not step2:
+        out.append("mov ebx,%d" % R.choice([imm(), R.randrange(1 << 22), R.randrange(1 << 26)]))
+    else:
+        out.append("mov ebx,%d" % imm())
+    if hole:
+        k = new_label()
+        out += ["push edi", "mov edi,%d" % (DATA + R.randrange(100, 3000)), "mov byte [edi],0", "mov byte [edi+3],0",
+                "mov dword [edi+8],0", "pop edi"]
+    out += ["jmp " + l, l + ":"] + body + ["jnz " + l]
+    # everything that was drawn
+    first = {"inc edi": start, "dec edi": start - n - 4}.get(move, start)
+    out += ["push eax", "push edx", "pushfd", "xor eax,eax"]
+    if move in ("inc edi", "dec edi"):
+        out += ["mov edx,%d" % ((first & ~3) - 8), "mov ecx,%d" % (n // 4 + 90), s + ":", "add eax,[edx]", "rol eax,5", "add edx,4",
+                "dec ecx", "jnz " + s]
+    else:
+        by = {"edi,320": 320, "edi,640": 640, "di,-640": -640, "di,4096": 4096}.get(move[-7:], 0)
+        if by:
+            out += ["mov edx,%d" % (start - 4), "mov ecx,%d" % (n + 1), s + ":", "add eax,[edx+%d]" % R.choice([4, 8]), "rol eax,5",
+                    "add eax,[edx]", "add edx,%d" % by, "dec ecx", "jnz " + s]
+    return out + ["call save", "popfd", "pop edx", "pop eax"]
+
+
 def i_string():
     sz = R.choice(["b", "w", "d"])
     op = R.choice(["movs", "stos", "lods", "cmps", "scas"])
@@ -374,6 +453,7 @@ SETS = {
 }
 if flat:
     SETS["fpu"] = [i_fpu_moved] * 3 + [i_alu]
+SETS["pixel"] = [i_pixel] * 5 + [i_alu] if flat else SETS["int"]
 SETS["mix"] = SETS["int"] + SETS["string"] + SETS["flow"] + SETS["fpu"]
 
 p = print
@@ -518,6 +598,8 @@ flatdone:
 savedesp dd 0
 flatdata dw 40h
 flattests:""")
+    if kind == "pixel":
+        p("  mov esi,200000h\n  mov edi,80000h\n  mov ecx,400h\n  cld\n  rep movsd")
 for b in range(BLOCKS):
     p("; block %d" % b)
     for r in R32:

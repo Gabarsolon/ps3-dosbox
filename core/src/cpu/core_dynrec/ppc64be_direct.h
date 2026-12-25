@@ -119,6 +119,8 @@ enum {
 };
 
 static PhysPt dyn_scanned;	// end of the code that decided about flags
+static const Bit8u* dyn_keep_from;	// the scheduler leaves this part alone
+static const Bit8u* dyn_keep_to;
 
 static void dyn_direct_start(void) {
 	dyn_flat = dyn_is_flat();
@@ -126,6 +128,7 @@ static void dyn_direct_start(void) {
 	decode.block->flat = dyn_flat;
 	dyn_flags.state = FLAGS_UNKNOWN;
 	dyn_scanned = decode.code_start;
+	dyn_keep_from = dyn_keep_to = 0;
 }
 
 // code that was looked at belongs to the block: if it changes, the block goes
@@ -1209,6 +1212,8 @@ static void direct_copy_loop(void) {
 	mir_written(MIR_CYCLES);
 }
 
+#include "ppc64be_pixel.h"
+
 static bool direct_set(int dst) {
 	Bitu bo = 0,bi = 0;
 	const BranchTypes type = (BranchTypes)(ins.op&15);
@@ -1648,6 +1653,7 @@ static bool dyn_is_long(void) {
 
 static int dyn_direct(Bitu left) {
 	direct_copy_loop();
+	direct_pixel_loop();
 	const bool known = direct_decode();
 	if (known || ins.op!=0x200) {
 		if ((ins.op>=0x70 && ins.op<=0x7F) || (ins.op>=0x180 && ins.op<=0x18F)) {

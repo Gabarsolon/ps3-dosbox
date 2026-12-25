@@ -147,6 +147,7 @@ void increaseticks();
 	cycles that fits into a millisecond directly.
 */
 unsigned long long ps3_time_cpu, ps3_time_draw, ps3_time_mix;
+double ps3_cycles;	// all emulated cycles, for test scripts
 static struct {
 	unsigned long long start, sleep, cpu;	// at the start of the window
 	double cycles;				// emulated in the window
@@ -213,6 +214,7 @@ static Bitu Normal_Loop(void) {
 #if defined(__PPU__)
 				pace.ticks++;
 				pace.cycles += CPU_CycleMax;
+				ps3_cycles += CPU_CycleMax;
 #endif
 				TIMER_AddTick();
 				ticksRemain--;

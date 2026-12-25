@@ -40,6 +40,7 @@ r28: bits 0-7 the type; bits 8-13 the type of a later inc or dec, which keeps th
 - The examined bytes behind a block count as part of the block, so changing them discards it.
 - A conditional jump at the start of a block does not know the flags. The translator looks at the type that is there at that moment, compares for this type and checks it first; other types take the decoder's way.
 - A loop that copies words one by one (`mov reg,[esi]`, `mov [edi],reg`) runs as one C function for all but the last word.
+- Loops that draw textured pixels (`ppc64be_pixel.h`): an index from some bits of one or two counters, a byte from the texture, maybe left out if it is 0, a store, steps. The translator recognizes the shape, not one game's bytes, and puts a tight loop for all pixels but the last one in front of the normal code. The largest index is known, so the texture is checked once; in a row the page of the screen is looked up once. 7 to 8 PowerPC instructions per pixel instead of 36. Cycles are counted exactly as before, so interrupts come at the same places: all compared pictures of the rally game are the same with and without it.
 - Blocks jump to each other directly. `PatchLink()` changes the jump when a link is made or removed. RET and indirect jumps in flat programs find the next block in a small table.
 
 In the rally game this takes about 4.4 PowerPC instructions per DOS instruction (counted in qemu before the last additions).

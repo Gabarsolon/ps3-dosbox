@@ -304,6 +304,7 @@ static void block_times(bool start) {
 #endif
 
 extern uint32_t drc_watch, drc_watch_count;
+extern double ps3_cycles;
 static void run_script(void) {
 	drc_watch = script.watch;
 #ifdef BLOCKTIME
@@ -313,7 +314,7 @@ static void run_script(void) {
 	const double ticks = sysGetTimebaseFrequency() / 1e6;
 	uint64_t start = sysGetSystemTime(), slowest = 0;
 	uint64_t cpu0 = 0, draw0 = 0, mix0 = 0;
-	double cycles = 0;
+	double cycles = ps3_cycles;
 	int first = 0;
 	new_pictures = 0;
 	for (int n = 0; n <= script.frames && app_running() && !finished; n++) {
@@ -324,13 +325,14 @@ static void run_script(void) {
 			log_line("test %s: frames %d-%d, %.2f s, %.1f%% speed, slowest frame %.1f ms, cpu %.1f%%, picture %.1f%%, "
 				"drawing %.1f%%, mixing %.1f%%, %.0f cycles/ms, %.1f changes/s, %.1f runs/s of the watched code, hash %08x", mark, first, n, all / 1e6, (n - first) / 60. / all * 1e8, slowest / 1000.,
 				(ps3_time_cpu - cpu0) / ticks / all * 100, video_time / all * 100, (ps3_time_draw - draw0) / ticks / all * 100,
-				(ps3_time_mix - mix0) / ticks / all * 100, cycles / (n - first),
+				(ps3_time_mix - mix0) / ticks / all * 100, (ps3_cycles - cycles) / ((n - first) * 1000 / 60.),
 				new_pictures / all * 1e6, drc_watch_count / all * 1e6, picture_hash());
 			first = n;
 			start = sysGetSystemTime();
 			slowest = video_time = 0;
 			cpu0 = ps3_time_cpu; draw0 = ps3_time_draw; mix0 = ps3_time_mix;
-			cycles = new_pictures = 0;
+			cycles = ps3_cycles;
+			new_pictures = 0;
 			drc_watch_count = 0;
 		}
 		if (n == script.frames) break;
@@ -344,7 +346,6 @@ static void run_script(void) {
 		retro_run();
 		const uint64_t time = sysGetSystemTime() - before;
 		if (time > slowest) slowest = time;
-		cycles += CPU_CycleMax;
 		if (n == 0) retro_set_controller_port_device(0, RETRO_DEVICE_KEYBOARD);
 	}
 #ifdef BLOCKTIME

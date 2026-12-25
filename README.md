@@ -21,7 +21,7 @@ The older PS3 port, DoPsBox (2011), has only the interpreter and gets slow above
 | Recompiler runs on a real console | 20% | `██████████` 100% |
 | Speed work after console measurements | 15% | `██████████` 100% |
 
-_Last update: 2026-12-25. The 3D rally race reaches 62.7 to 67.7 game frames per second at full speed on a real console, with about 300000 cycles. 0.3.0 reached about 29 to 36. Not released yet._
+_Last update: 2026-12-25. The 3D rally race reaches 60.6 to 65.3 game frames per second at its highest graphics settings (full window, high quality) at full speed on a real console. Not released yet._
 <!-- progress:end -->
 
 ## What is tested
@@ -39,7 +39,9 @@ _Last update: 2026-12-25. The 3D rally race reaches 62.7 to 67.7 game frames per
 | 0.3.0 at fixed 115000 cycles on the console | race about 170 % speed | PROVEN (console) |
 | 0.3.0 with automatic cycles on the console, 640x480, game settings unchanged | race 100 % speed at about 164000 cycles, menus 94 % | PROVEN (console) |
 | The same: finished game frames per second | about 29 to 36, depending on the scene. The 39 given earlier counted half-drawn pictures | INFERRED from the cycles |
-| After 0.3.0, with the new instruction order: finished game frames per second in five parts of a race (about 38 s), automatic cycles, 640x480, game settings unchanged | 62.7 to 67.7 at 100 % speed, about 301000 to 315000 cycles | PROVEN (console) |
+| After 0.3.0, with the new instruction order: finished game frames per second in five parts of a race (about 38 s), automatic cycles, 640x480, the settings the game starts with (smallest window, low quality, cockpit) | 62.7 to 67.7 at 100 % speed | PROVEN (console) |
+| The same build at the highest settings (full window, high quality, all effects, camera behind the car) | 53.8 to 57.5 at 100 % speed | PROVEN (console) |
+| Highest settings, with the loops for textured pixels: four parts of a race (about 32 s, slow driving on an open road) | 60.6 to 65.3 at 100 % speed, about 408000 to 416000 cycles | PROVEN (console) |
 | Sound, keyboard and mouse | not checked by a person | UNKNOWN |
 
 ## Install
