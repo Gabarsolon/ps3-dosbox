@@ -28,6 +28,18 @@ Game speed was 95 to 100 % in these parts. Loading and menus are slower (87 to 9
 
 Except for the rally game, these numbers were measured with 0.4.5.
 
+## Screenshots
+
+TV pictures from the PS3 with 0.4.5. The number at the top left is the frame rate counter of the app (L3). It counts different pictures, so it is low where little moves.
+
+| | |
+|:---:|:---:|
+| ![DOSBox file list](docs/screenshots/dosbox_menu.jpg)<br>DOSBox file list | ![Network Q RAC Rally, 640x480, highest settings](docs/screenshots/rally.jpg)<br>Network Q RAC Rally, 640x480, highest settings |
+| ![Quake](docs/screenshots/quake.jpg)<br>Quake | ![Duke Nukem 3D, 640x480](docs/screenshots/duke3d_640x480.jpg)<br>Duke Nukem 3D, 640x480 |
+| ![Duke Nukem 3D, 320x200](docs/screenshots/duke3d_320x200.jpg)<br>Duke Nukem 3D, 320x200 | ![Doom](docs/screenshots/doom.jpg)<br>Doom |
+| ![Commander Keen 4](docs/screenshots/keen4.jpg)<br>Commander Keen 4 | ![Tyrian](docs/screenshots/tyrian.jpg)<br>Tyrian |
+| ![Warcraft II demo](docs/screenshots/warcraft2.jpg)<br>Warcraft II demo | ![Day of the Tentacle demo](docs/screenshots/tentacle.jpg)<br>Day of the Tentacle demo |
+
 <!-- progress:start -->
 ## Progress
 
