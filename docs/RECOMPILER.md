@@ -57,7 +57,9 @@ The PPE starts instructions strictly in order, up to two per cycle. A simple res
 - gives temporary values other registers and orders everything by the longest way to the end;
 - loads before the address check is finished. The address is cut to the size of the guest memory first, and the memory is allocated large enough, so this load is always valid.
 
-The guest registers are not exact at each memory access then. That is safe because these blocks run only without paging, where no access raises an exception. The code for rare cases saves the temporary registers it needs. If there are not enough registers, the stretch is tried again with less sharing, then in the old order, and else stays as it was (about 3 % of the executed code in the rally game).
+The guest registers are not exact at each memory access then. That is safe because these blocks run only without paging, where no access raises an exception. One case is left: a write that changes the running block stops it at once and needs exact registers. A stretch with a write to a known address inside its own block therefore stays as it was. A write to its own block through a register is not recognized (no program that does this is known). The test for "running block" uses EIP, so the code for rare cases stores EIP before a write; until 0.4.3 it did not, and Duke Nukem 3D quit.
+
+The code for rare cases saves the temporary registers that the stretch chose itself. A temporary register from before the stretch is lost behind the first such access and must not be read again; until 0.4.3 it was, and Doom drew wrong textures. If there are not enough registers, the stretch is tried again with less sharing, then in the old order, and else stays as it was (about 3 % of the executed code in the rally game).
 
 The rally game at fixed 160000 cycles took 63 % of the PPE time without this pass and 45 % with it (PROVEN, console).
 

@@ -1,0 +1,23 @@
+# Doom shareware 1.9
+dir doom
+folder Doom
+program DOOM.EXE
+cycles 60000
+frames 1500
+key 300 27
+key 420 13
+key 540 13
+key 660 13
+hold 800 150 273
+hold 860 40 306
+hold 960 60 275
+hold 1030 120 273
+hold 1100 60 306
+hold 1160 90 276
+hold 1260 140 273
+mark 800 menu
+mark 1490 play
+picture 540
+picture 900
+picture 1200
+picture 1480

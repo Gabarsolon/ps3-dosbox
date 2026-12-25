@@ -8,7 +8,7 @@ work=${OUT:-$HOME/ps3-dosbox-build}
 here=$(cd "$(dirname "$0")" && pwd)
 t=$work/cpu; rm -rf "$t"; mkdir -p "$t/com"
 for ((s = first; s < first + count; s++)); do
-  for b in ${MODES:-16 32 flat}; do for k in ${KINDS:-int string flow fpu $([ $b = flat ] && echo pixel)}; do echo "$s $b $k"; done; done
+  for b in ${MODES:-16 32 flat}; do for k in ${KINDS:-int string flow fpu $([ $b = flat ] && echo pixel video)}; do echo "$s $b $k"; done; done
 done | xargs -P 8 -L 1 bash -c '
   n=$(printf "%s%s%03d" "${3:0:2}" "${2:0:2}" "$1"); n=${n^^}
   python3 -I "'"$here"'/../dos/gen_cpu_test.py" "$1" "$2" "$n" "$3" > "'"$t"'/com/$n.asm" &&

@@ -200,7 +200,11 @@ static uint32_t picture_hash(void) {
 }
 
 static void audio_sample(int16_t, int16_t) {}
-static size_t audio_batch(const int16_t* data, size_t frames) { audio_push(data, frames); return frames; }
+static size_t audio_batch(const int16_t* data, size_t frames) {
+	if (scripted) script.listen(data, frames);
+	audio_push(data, frames);
+	return frames;
+}
 
 static void send_key(bool down, unsigned key) {
 	if (key_callback) key_callback(down, key, 0, 0);
@@ -221,7 +225,12 @@ static void show_message(const char* text) {
 }
 
 static void poll_input(void) {
-	if (scripted) return;
+	if (scripted) {
+		int buttons;
+		script.mouse(script_frame, mouse.dx, mouse.dy, buttons);
+		mouse.buttons = buttons;
+		return;
+	}
 	static unsigned old;
 	static unsigned sent;		// buttons whose key is held down
 	static const struct { unsigned button, key; } keys[] = {
@@ -324,9 +333,8 @@ extern uint32_t drc_watch, drc_watch_count;
 extern double ps3_cycles;
 static void run_script(void) {
 	drc_watch = script.watch;
-	VGA_CountFrames(true);
 	set_status(script.show % 3);
-	if (!script.show) VGA_CountFrames(script.watch != 0);
+	VGA_CountFrames(true);
 #ifdef BLOCKTIME
 	drc_block_log = fopen(DATA_DIR "/blocks.txt", "w");
 	if (drc_block_log) setvbuf(drc_block_log, NULL, _IOFBF, 1 << 20);
@@ -343,10 +351,10 @@ static void run_script(void) {
 			const uint64_t now = sysGetSystemTime();
 			const double all = now - start, pictures = VGA_CountedFrames() / all * 1e6;
 			log_line("test %s: frames %d-%d, %.2f s, %.1f%% speed, slowest frame %.1f ms, cpu %.1f%%, picture %.1f%%, "
-				"drawing %.1f%%, mixing %.1f%%, %.0f cycles/ms, %.1f changes/s, %.1f runs/s of the watched code, %.1f pictures/s, hash %08x", mark, first, n, all / 1e6, (n - first) / 60. / all * 1e8, slowest / 1000.,
+				"drawing %.1f%%, mixing %.1f%%, %.0f cycles/ms, %.1f changes/s, %.1f runs/s of the watched code, %.1f pictures/s, sound %d%%, hash %08x", mark, first, n, all / 1e6, (n - first) / 60. / all * 1e8, slowest / 1000.,
 				(ps3_time_cpu - cpu0) / ticks / all * 100, video_time / all * 100, (ps3_time_draw - draw0) / ticks / all * 100,
 				(ps3_time_mix - mix0) / ticks / all * 100, (ps3_cycles - cycles) / ((n - first) * 1000 / 60.),
-				new_pictures / all * 1e6, drc_watch_count / all * 1e6, pictures, picture_hash());
+				new_pictures / all * 1e6, drc_watch_count / all * 1e6, pictures, script.loudness(), picture_hash());
 			if (show_status) snprintf(frame_rate, sizeof(frame_rate), "%3.0f fps", pictures);
 			snprintf(status, sizeof(status), "%s, %.0f cycles/ms", mark, (ps3_cycles - cycles) / ((n - first) * 1000 / 60.));
 			first = n;

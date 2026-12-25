@@ -279,7 +279,8 @@ static void dyn_fill_slow_paths(void) {
 				slow.addr = FC_OP1;
 			}
 		}
-		mir_store(mir_dirty & (all ? MIR_MEMORY : 1u<<MIR_CYCLES));
+		// a write into code compares its address with the running block, found by reg_eip
+		mir_store(mir_dirty & (all ? MIR_MEMORY : slow.kind==SLOW_WRITE ? 1u<<MIR_CYCLES | 1u<<MIR_EIP : 1u<<MIR_CYCLES));
 		if (all) {
 			gen_call_stub(flags_store_addr);
 			// these may run a page fault handler: load all registers again

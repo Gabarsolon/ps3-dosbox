@@ -1,0 +1,24 @@
+# Quake shareware 1.06, 320x200
+dir quake
+folder Quake
+program QUAKE.EXE
+cycles 150000
+frames 1800
+key 300 32
+key 460 27
+key 620 13
+key 780 13
+hold 1050 150 273
+hold 1110 40 306
+hold 1210 60 275
+hold 1280 120 273
+hold 1350 60 306
+hold 1410 90 276
+hold 1510 140 273
+mark 460 start
+mark 1050 menu
+mark 1790 play
+picture 450
+picture 1100
+picture 1400
+picture 1780

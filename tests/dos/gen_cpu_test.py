@@ -2,7 +2,7 @@
 """Writes a DOS program (nasm source) that runs random x86 instructions and
 saves all registers, flags and touched memory to a file.
 
-  gen_cpu_test.py <seed> <16|32|flat> <output name> [int|string|flow|fpu|mix]
+  gen_cpu_test.py <seed> <16|32|flat> <output name> [int|string|flow|fpu|pixel|video|mix]
 
 16 = real mode, 32 = 32-bit code in protected mode, flat = 32-bit code with
 segments that start at address 0; data and stack are above 1 MB then, like in
@@ -386,6 +386,27 @@ def i_pixel():
     return out + ["call save", "popfd", "pop edx", "pop eax"]
 
 
+def i_video():
+    """Drawing code with its values in registers. Every access to the video memory
+    takes the way of the rare cases, and nothing may get lost there."""
+    ptr = R.choice(["edi", "esi", "ebx"])
+    regs = [r for r in R32 if r != ptr]
+    out = ["mov %s,%d" % (ptr, 0xA0000 + R.randrange(0, 60000))]
+    for _ in range(R.randrange(4, 14)):
+        x, y = R.sample(regs, 2)
+        sz = R.choice([8, 8, 16, 32])
+        v = R.choice(R8 if sz == 8 else [r[1:] for r in regs] if sz == 16 else regs)
+        if sz == 8 and v[0] == ptr[1] and ptr == "ebx":
+            v = "al"
+        at = "%s [%s+%d]" % (PTR[sz], ptr, R.choice([0, 0, 0x50, R.randrange(0, 4096)]))
+        out += R.choice([["mov %s,%s" % (at, v)]] * 4 + [["mov %s,%s" % (v, at)], ["add %s,%s" % (at, v)],
+                         ["mov %s,%s" % (x, y), "add %s,%d" % (y, imm())], ["mov %s,%s" % (x, y), "add %s,%d" % (y, imm())],
+                         ["add %s,%s" % (x, y)], ["shr %s,%d" % (x, R.randrange(1, 32))], ["add %s,%d" % (ptr, R.choice([1, 4, 80, 160]))],
+                         ["mov [%d],%s" % (DATA + R.randrange(0, 400) * 4, x), "mov %s,[%d]" % (y, DATA + R.randrange(0, 400) * 4)],
+                         ["mov %s,[%d]" % (x, DATA + R.randrange(0, 400) * 4)]])
+    return out
+
+
 def i_string():
     sz = R.choice(["b", "w", "d"])
     op = R.choice(["movs", "stos", "lods", "cmps", "scas"])
@@ -454,6 +475,7 @@ SETS = {
 if flat:
     SETS["fpu"] = [i_fpu_moved] * 3 + [i_alu]
 SETS["pixel"] = [i_pixel] * 5 + [i_alu] if flat else SETS["int"]
+SETS["video"] = [i_video] * 5 + [i_alu] if flat else SETS["int"]
 SETS["mix"] = SETS["int"] + SETS["string"] + SETS["flow"] + SETS["fpu"]
 
 p = print
@@ -462,7 +484,7 @@ p("""cpu 586
 org 100h
 bits 16
 start:
-  mov ax,cs
+%s  mov ax,cs
   add ax,1000h
   mov [cs:dataseg],ax
   mov ds,ax
@@ -484,7 +506,7 @@ fill:
   cld
   cs rep movsb
   mov word [cs:outptr],2000h
-""")
+""" % ("  mov ax,12h\n  int 10h\n" if kind == "video" else ""))
 p("fconst32 equ 1000h\nfconst64 equ 1020h")
 if bits == 16:
     p("  call tests\n  call tests\n  jmp finish\ntests:")

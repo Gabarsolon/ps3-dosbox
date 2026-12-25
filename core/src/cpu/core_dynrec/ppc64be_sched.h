@@ -18,7 +18,10 @@
 	- orders everything by the longest way to the end.
 
 	Only for flat programs without paging: no memory access can raise an exception
-	there, so the guest registers need not be exact at each of them. The code for
+	there, so the guest registers need not be exact at each of them. The exception
+	is a write into the block itself. If the address is known, that stretch keeps
+	its order; a write through a register into the rest of its own block is not
+	handled. The code for
 	rare cases at the end of the block saves the temporary registers it changes.
 */
 
@@ -82,6 +85,7 @@ static struct {
 	SlowPath saved[129];
 	int window;					// how far a value may be kept for another use
 	bool failed;
+	bool rare;	// there was an access with a rare case
 } sch;
 
 static Bitu sch_regions,sch_failed;
@@ -162,9 +166,13 @@ static int sch_current(int r) {
 	return sch.cur[r];
 }
 
-// can this value still be read?
+// can this value still be read? A temporary register from before the stretch is not
+// saved in the rare cases, so it is lost behind the first access that has one, even if
+// a copy of it in another register says that it is known. (Doom: r3 after a write to
+// the video memory)
 static INLINE bool sch_available(int v) {
 	const int r = sch.value[v].fixed;
+	if (r>=0 && sch.rare && r!=HOST_R29 && sch_temporary(r)) return false;
 	return r<0 || sch.cur[r]==v;
 }
 
@@ -342,6 +350,7 @@ static void sch_read(int k) {
 	sch_use(check, v, 255);
 	sch_use(check, d, 255);
 	sch.value[d].check = (Bit16s)(&check-sch.node);
+	sch.rare = true;
 }
 
 // a write with gen_host_address(), gen_guest_store()
@@ -353,6 +362,11 @@ static void sch_write(int k) {
 	const Bit32u offset = sch.value[a].offset;
 	const Bitu wide = sizeof(HostPt)==8;
 	if (sch.value[val].fixed==0) sch.failed = true;	// the rare case needs r0
+	// A block that changes its own code stops at this write (SMC_CURRENT_BLOCK) and
+	// needs exact registers there: leave the stretch as it was. The code that was only
+	// looked at (dyn_scanned) belongs to the block as well. (Duke Nukem 3D)
+	const Bit32u end = decode.code>dyn_scanned ? decode.code : dyn_scanned;
+	if (root==SCH_CONST && offset+size>(Bit32u)decode.code_start && offset<end) sch.failed = true;
 	const Bit32u table = ppc_addr32(&paging.tlb.write[0]);
 	const bool plain = sch_plain_memory(a, size);
 	int cr = -1, cross = -1, host;
@@ -414,6 +428,14 @@ static void sch_write(int k) {
 			host = sch_def(clean, 16);
 		}
 	}
+	int shadow = val;
+	if (plain && size==4 && sch.value[val].fixed>=0) {	// a copy, in case the register changes; mostly not needed
+		SchNode& n = sch_add(PPC_EXT(0, 0, 0, 444, 0), SCH_FX, 2);
+		sch_use(n, val, 21);
+		sch_use(n, val, 11);
+		shadow = sch_def(n, 16);
+		sch.value[shadow].copy = (Bit16s)val;
+	}
 	SchNode& store = sch_add(size==1 ? PPC_IMM(38, 0, 0, 0) : PPC_EXT(0, 0, 0, size==4 ? 662 : 918, 0), SCH_LS, 1);
 	store.kind = SCH_CHECKED_STORE;
 	store.mem = SCH_STORE;
@@ -428,6 +450,7 @@ static void sch_write(int k) {
 	slow.is_number = plain;
 	slow.number = offset;
 	if (!plain) sch_use(store, a, 255);
+	sch.rare = true;
 
 	// which stored values are still known?
 	const int me = (int)(&store-sch.node);
@@ -445,19 +468,31 @@ static void sch_write(int k) {
 			for (int i=1;i<16;i++) sch.stored[i-1] = sch.stored[i];
 			kept--;
 		}
-		int shadow = val;
-		if (sch.value[val].fixed>=0) {	// a copy, in case the register changes; mostly not needed
-			SchNode& n = sch_add(PPC_EXT(0, 0, 0, 444, 0), SCH_FX, 2);
-			sch_use(n, val, 21);
-			sch_use(n, val, 11);
-			shadow = sch_def(n, 16);
-			sch.value[shadow].copy = (Bit16s)val;
-		}
 		sch.stored[kept].address = offset;
 		sch.stored[kept].value = (Bit16s)val;
 		sch.stored[kept].shadow = (Bit16s)shadow;
 		sch.stores = kept+1;
 	}
+}
+
+// Numbers inside code that changes itself are read from the guest memory with their
+// host address (decode_fetchd_imm). Such a load has to stay behind the write that
+// changes the number, so it counts as a guest access.
+static void sch_code_number(SchNode& n,const int* use,int uses) {
+	Bit32u address = 0;
+	for (int i=0;i<uses;i++) {
+		const SchValue& v = sch.value[use[i]];
+		if (v.root!=SCH_CONST) return;
+		address += (Bit32u)v.number;
+	}
+	const Bitu kind = n.op>>26, x = (n.op>>1)&1023;
+	if (kind!=31) address += (Bit32u)(Bit32s)(Bit16s)(kind==58 ? n.op&0xFFFC : n.op&0xFFFF);
+	const Bit32u guest = address-((Bit32u)(Bitu)mem_linear_base-0x100000);
+	if (guest>=mem_linear_limit+0x100000) return;
+	n.mem = SCH_LOAD;
+	n.root = SCH_CONST;
+	n.offset = guest;
+	n.size = kind==58 ? 8 : kind==32 || (kind==31 && (x==534 || x==23)) ? 4 : kind==34 || (kind==31 && x==87) ? 1 : 2;
 }
 
 // any other instruction
@@ -471,6 +506,7 @@ static bool sch_plain(Bit32u op) {
 	n.mem = (Bit8u)f.mem;
 	n.tied = f.tied;
 	n.carry = f.carry;
+	if (f.mem==SCH_HOST_LOAD) sch_code_number(n, use, f.uses);
 	for (int i=0;i<f.uses;i++) sch_use(n, use[i], f.use_shift[i]);
 	if (f.cr_def>=0) sch.cur[SCH_CR+f.cr_def] = (Bit16s)sch_cr_def(n);
 	if (f.def<0) return true;
@@ -629,6 +665,7 @@ static void sch_find_edges(void) {
 		if (n.kind!=SCH_PLAIN) {
 			// the rare case changes these; and all of them stay in order
 			for (int r=0;r<SCH_REGS;r++) if (fixed[r]) writes(r, i);
+			if (n.kind==SCH_CHECKED_STORE) reads(HOST_MIR(MIR_EIP), i);	// the rare case stores it
 			if (n.kind==SCH_CHECK) {
 				const int r = sch.value[n.use[1]].fixed;
 				if (r>=0 && !fixed[r]) writes(r, i);
@@ -836,7 +873,7 @@ static bool sch_emit(int count) {
 
 static bool sch_stretch(Bitu from,Bitu to,int window,bool in_order) {
 	sch.nodes = sch.values = sch.pages = sch.stores = 0;
-	sch.failed = false;
+	sch.failed = sch.rare = false;
 	sch.window = window;
 	for (int r=0;r<SCH_REGS;r++) sch.cur[r] = -1;
 	for (Bitu i=from;i<to && !sch.failed;) {
@@ -870,6 +907,11 @@ static void dyn_schedule(void) {
 #ifdef __linux__
 	static const bool off = getenv("NOSCHED")!=0;	// test builds
 	if (off) return;
+	// for finding the block of a fault: only the blocks FROM to TO of the run
+	static const long from = getenv("SCHEDFROM") ? atol(getenv("SCHEDFROM")) : 0,to = getenv("SCHEDTO") ? atol(getenv("SCHEDTO")) : 0x7fffffff;
+	static long number = 0;
+	if (++number<from || number>to) return;
+	if (from==to) fprintf(stderr,"block %ld at %x, %d host instructions\n",number,(unsigned)decode.code_start,(int)((cache.pos-decode.block->cache.start)/4));
 #endif
 	if (!dyn_flat || !dyn_linear) return;
 	const Bit8u* start = decode.block->cache.start;

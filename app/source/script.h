@@ -3,6 +3,8 @@
 //   program /path/GAME.EXE
 //   key 300 28               press the key at frame 300, release 6 frames later
 //   hold 400 200 72          hold the key from frame 400 for 200 frames
+//   mouse 300 10 40 -20      move the mouse by 40, -20 in each of 10 frames
+//   click 320 1              press the left button (2: right) for 6 frames
 //   picture 500              save the picture of frame 500
 //   mark 600 race            start of a named part, for the timings
 // Keys are libretro key codes (enum retro_key).
@@ -16,7 +18,7 @@
 struct Script {
 	char core[16], cycles[16], sound[16], program[512];
 	int frames;
-	struct Event { char kind; int frame, length, key; char name[24]; } events[256];
+	struct Event { char kind; int frame, length, key, dy; char name[24]; } events[256];
 	int count;
 	uint32_t hash;		// over all pictures
 	int show;			// "show 1" or "show 2": like L3 on the pad; 3: L3 every two seconds
@@ -42,6 +44,8 @@ struct Script {
 				sscanf(line, "watch %x", &watch) == 1 || sscanf(line, "show %d", &show) == 1 || (!strncmp(line, "restart", 7) && (restart = true)) || sscanf(line, "program %511[^\n]", program) == 1) continue;
 			if (sscanf(line, "key %d %d", &e.frame, &e.key) == 2) { e.kind = 'k'; e.length = 6; }
 			else if (sscanf(line, "hold %d %d %d", &e.frame, &e.length, &e.key) == 3) e.kind = 'k';
+			else if (sscanf(line, "mouse %d %d %d %d", &e.frame, &e.length, &e.key, &e.dy) == 4) e.kind = 'x';
+			else if (sscanf(line, "click %d %d", &e.frame, &e.key) == 2) { e.kind = 'c'; e.length = 6; }
 			else if (sscanf(line, "picture %d", &e.frame) == 1) e.kind = 'p';
 			else if (sscanf(line, "mark %d %23s", &e.frame, e.name) == 2) e.kind = 'm';
 			if (e.kind && count < 256) events[count++] = e;
@@ -58,6 +62,25 @@ struct Script {
 			if (e.frame + e.length == frame) key(false, e.key);
 		}
 	}
+	// movement and buttons of the mouse in a frame
+	void mouse(int frame, int& dx, int& dy, int& buttons) const {
+		dx = dy = buttons = 0;
+		for (int i = 0; i < count; i++) {
+			const Event& e = events[i];
+			if (frame < e.frame || frame >= e.frame + e.length) continue;
+			if (e.kind == 'x') { dx += e.key; dy += e.dy; }
+			if (e.kind == 'c') buttons |= e.key;
+		}
+	}
+	// loudest sample since the last call, in percent: 0 means that the game is silent
+	int peak;
+	void listen(const int16_t* samples, size_t frames) {
+		for (size_t i = 0; i < frames * 2; i++) {
+			const int v = samples[i] < 0 ? -samples[i] : samples[i];
+			if (v > peak) peak = v;
+		}
+	}
+	int loudness(void) { const int v = peak * 100 / 32768; peak = 0; return v; }
 	bool picture(int frame) const {
 		for (int i = 0; i < count; i++) if (events[i].kind == 'p' && events[i].frame == frame) return true;
 		return false;

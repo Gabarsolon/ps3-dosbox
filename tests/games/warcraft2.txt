@@ -1,0 +1,28 @@
+# Warcraft II demo 1.08, 640x480, mouse
+dir war2
+folder Warcraft 2 Demo
+program war2.exe
+cycles 60000
+frames 2200
+key 200 27
+key 380 27
+key 500 27
+key 620 115
+key 740 110
+key 860 111
+key 1000 13
+key 1180 13
+mouse 1250 60 5 3
+click 1330 1
+mouse 1400 80 -8 -4
+mouse 1550 60 0 12
+click 1650 1
+mouse 1750 60 12 0
+mark 620 intro
+mark 1200 menu
+mark 2190 play
+picture 600
+picture 980
+picture 1400
+picture 1700
+picture 2180

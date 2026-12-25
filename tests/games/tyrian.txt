@@ -1,0 +1,32 @@
+# Tyrian 2.1 (freeware)
+dir tyrian
+folder Tyrian
+program tyrian.exe
+cycles 30000
+frames 2700
+key 150 110
+key 230 13
+key 310 13
+key 470 13
+key 630 13
+key 710 13
+key 790 13
+key 950 274
+key 1030 274
+key 1110 274
+key 1190 274
+key 1270 13
+key 1400 13
+hold 1650 1000 32
+hold 1700 60 276
+hold 1800 120 275
+hold 1960 80 276
+hold 2100 80 273
+hold 2250 80 274
+mark 1650 menu
+mark 2690 play
+picture 470
+picture 1200
+picture 1700
+picture 2100
+picture 2680

@@ -1,0 +1,26 @@
+# Duke Nukem 3D shareware 1.3D, 640x480
+dir duke3d
+folder Duke Nukem 3D
+program DUKE640.BAT
+cycles 150000
+frames 2400
+key 700 32
+key 860 32
+key 1020 32
+key 1100 13
+key 1180 13
+key 1260 13
+key 1420 13
+hold 1700 150 273
+hold 1760 40 306
+hold 1860 60 275
+hold 1930 120 273
+hold 2000 60 306
+hold 2060 90 276
+hold 2160 140 273
+mark 1700 menu
+mark 2390 play
+picture 1000
+picture 1750
+picture 2050
+picture 2380

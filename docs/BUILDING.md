@@ -22,17 +22,21 @@ bash tests/ppc64-linux/build.sh host
 bash tests/ppc64-linux/run_cpu_tests.sh 1 40
 ```
 
-The last command writes 480 random DOS programs (seeds 1 to 40; 16-bit, 32-bit and flat 32-bit), runs each one with the interpreter and the recompiler on emulated big-endian PowerPC64 and with the interpreter on the PC, and compares registers, flags and memory. `tests/ppc64-linux/show_diff.py` prints the first blocks that differ.
+The last command writes 560 random DOS programs (seeds 1 to 40; 16-bit, 32-bit and flat 32-bit), runs each one with the interpreter and the recompiler on emulated big-endian PowerPC64 and with the interpreter on the PC, and compares registers, flags and memory. `tests/ppc64-linux/show_diff.py` prints the first blocks that differ.
 
 Differences between `normal` and `host` in FPU programs can be the sign of a NaN, which the two CPUs choose differently.
 
 The recompiler tests run the backend with 64-bit pointers, on an emulator without an instruction cache.
 
-Whole games: `build/ppc64/runner script file.txt dynamic outdir` plays a script (`app/source/script.h`) with a fixed clock, so two runs give the same pictures, and prints a hash of the picture every 100 frames. Compare the cores or two versions with it.
+Whole games: `build/ppc64/runner script file.txt dynamic outdir` plays a script (`app/source/script.h`) with a fixed clock, so two runs give the same pictures, and prints a hash of the picture every 100 frames. Compare the cores or two versions with it. With `NOSCHED=1` the recompiler leaves the order of the instructions alone; all hashes have to stay the same. `SCHEDFROM` and `SCHEDTO` limit the pass to some blocks (counted from 1), which finds the block that breaks a game.
+
+`tests/games` has such scripts for free versions of seven games. The games are not in the repository; `folder` and `program` say what is expected where.
 
 ## Measuring on a console
 
 `python tools/ps3_bench.py --host <console> [--eboot EBOOT.BIN] script.txt` needs webMAN MOD and the installed app, with the console idle at the XMB. It starts the app with the script and prints speed, slowest frame and the share of CPU, drawing and sound at each `mark`.
+
+`python tools/test_games.py --host <console>` plays all scripts of `tests/games` on the console, one after the other and without help. The games have to be in `/dev_hdd0/ROMS/<folder>`, and a capture card has to show the console: the tool saves a sheet of pictures per game, measures the sound level, and stops if the TV shows anything but the XMB of the beginning before a start.
 
 
 ## Application in RPCS3

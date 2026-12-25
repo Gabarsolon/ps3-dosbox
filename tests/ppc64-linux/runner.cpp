@@ -121,9 +121,15 @@ static void video(const void* data, unsigned w, unsigned h, size_t pitch) {
 	if (data) { last_frame = data; last_w = w; last_h = h; last_pitch = pitch; }
 }
 static void audio(int16_t, int16_t) {}
-static size_t audio_batch(const int16_t*, size_t frames) { return frames; }
+static size_t audio_batch(const int16_t* data, size_t frames) { script.listen(data, frames); return frames; }
 static void input_poll() {}
-static int16_t input_state(unsigned, unsigned, unsigned, unsigned) { return 0; }
+static int16_t input_state(unsigned port, unsigned device, unsigned, unsigned id) {
+	if (!scripted || port || device != RETRO_DEVICE_MOUSE) return 0;
+	int dx, dy, buttons;
+	script.mouse(script_frame, dx, dy, buttons);
+	return id == RETRO_DEVICE_ID_MOUSE_X ? dx : id == RETRO_DEVICE_ID_MOUSE_Y ? dy : id == RETRO_DEVICE_ID_MOUSE_LEFT ? buttons & 1 :
+		id == RETRO_DEVICE_ID_MOUSE_RIGHT ? buttons >> 1 & 1 : 0;
+}
 
 // save the last picture as PPM
 static void save_picture(const char* path) {
@@ -246,7 +252,7 @@ int main(int argc, char** argv) {
 			if (mark) fprintf(stderr, "frame %d %s: %u pictures of the program\n", frames, mark, VGA_CountedFrames());
 		}
 		if (mark && getenv("PROFILE")) profile(!strcmp(mark, "race"));
-		if (mark) fprintf(stderr, "frame %d %s: %.2f s, hash %08x\n", frames, mark, double(clock() - start) / CLOCKS_PER_SEC,
+		if (mark) fprintf(stderr, "frame %d %s: %.2f s, sound %d%%, hash %08x\n", frames, mark, double(clock() - start) / CLOCKS_PER_SEC, script.loudness(),
 			last_frame ? Script::picture_hash((const uint32_t*)last_frame, last_w, last_h, last_pitch) : 0);
 		retro_run();
 		if (!frames && getenv("EIPS") && (eips = fopen(getenv("EIPS"), "w"))) TIMER_AddTickHandler(eip_tick);

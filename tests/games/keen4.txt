@@ -1,0 +1,24 @@
+# Commander Keen 4 shareware 1.4, EGA
+dir keen4
+folder Commander Keen 4
+program Keen4e.exe
+cycles 8000
+frames 2000
+key 200 32
+key 400 32
+key 600 32
+key 800 13
+key 900 13
+hold 1150 120 273
+hold 1290 100 276
+hold 1400 150 274
+hold 1560 150 276
+hold 1720 150 273
+hold 1880 100 275
+mark 1150 menu
+mark 1990 play
+picture 300
+picture 700
+picture 1300
+picture 1550
+picture 1980

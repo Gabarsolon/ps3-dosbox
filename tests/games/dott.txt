@@ -1,0 +1,12 @@
+# Day of the Tentacle demo (plays by itself)
+dir dott
+folder Day of the Tentacle Demo
+program DOTTDEMO.EXE
+cycles 15000
+frames 3000
+mark 700 title
+mark 2990 demo
+picture 600
+picture 1100
+picture 1990
+picture 2980
