@@ -53,15 +53,84 @@ static int dynrec_keeps(void* func) {
 }
 
 /*
-	The block is translated for a flat 32-bit program: CS, DS, SS and the stack
-	pointer can reach all memory and start at 0. An instruction that loads DS or
-	SS ends such a block, and nobody else jumps into it.
+	The block is translated for a flat 32-bit program: DS, SS and the stack pointer
+	can reach all memory and start at the same address. An instruction that loads DS
+	or SS ends such a block, and nobody else jumps into it.
+
+	Most DOS extenders start at 0 without paging. Programs made with DJGPP (Quake)
+	have another base, and their DPMI host turns paging on. Then dyn_linear is false
+	and each access goes through the TLB. An access to a page that is not there runs
+	the handler of the DPMI host inside the C function, like the interpreter does, see
+	dynrec_paged_read(). So the registers need not be exact there either.
 */
 static bool dyn_flat;
 static bool dyn_linear;	// most reads are from memory above 1 MB
+static Bit32u dyn_base;	// of DS and SS, if dyn_flat
+static bool dyn_paged_off;	// the handler of page faults does more than that
 
 static bool dyn_is_flat(void) {
-	return cpu.code.big && mem_linear_limit && !SegPhys(cs) && !SegPhys(ds) && !SegPhys(ss) && cpu.stack.mask==0xFFFFFFFF;
+	return cpu.code.big && SegPhys(ds)==SegPhys(ss) && cpu.stack.mask==0xFFFFFFFF && (mem_linear_limit || !dyn_paged_off);
+}
+
+// can the block run now?
+static bool dyn_fits(const CacheBlockDynRec * block) {
+	return !block->flat || (dyn_is_flat() && block->base==SegPhys(ds) && block->linear==(mem_linear_limit!=0));
+}
+
+// the table is only for one set of segments
+static void next_blocks_select(void) {
+	static Bit32u code = 0,data = 0;
+	if (GCC_LIKELY(code==SegPhys(cs) && data==SegPhys(ds))) return;
+	code = SegPhys(cs);
+	data = SegPhys(ds);
+	next_blocks_clear();
+}
+
+/*
+	Rare cases of memory accesses in flat blocks with paging. If the page is not there,
+	this runs the program's (that is, the DPMI host's) handler until it comes back to
+	the same place. It keeps the registers of the program, so it does not matter that
+	most of cpu_regs is old now. Only the stack pointer has to be below everything that
+	is in use, in case the handler runs on the same stack.
+*/
+struct PagedAccess {
+	Bit32u esp;
+	double start;
+	bool fault;
+	PagedAccess(PhysPt addr,Bitu size,Bit32u now,bool write) {
+		const auto missing = [write](PhysPt a) {
+			return ((write ? get_tlb_writehandler(a) : get_tlb_readhandler(a))->flags & PFLAG_INIT)!=0;
+		};
+		fault = paging.enabled && (missing(addr) || missing(addr+(PhysPt)size-1));
+		if (!fault) return;
+		esp = reg_esp;
+		if (now) reg_esp = now;
+		reg_esp -= 0x200;
+		start = PIC_FullIndex();
+	}
+	~PagedAccess() {
+		if (!fault) return;
+		reg_esp = esp;
+		// this handler has switched to something else
+		if (PIC_FullIndex()-start>200) dyn_paged_off = true;
+	}
+};
+
+static Bit32u dynrec_paged_read(PhysPt addr,Bit32u esp,Bitu size) {
+	PagedAccess access(addr,size,esp,false);
+	return size==4 ? mem_readd(addr) : size==2 ? mem_readw(addr) : mem_readb(addr);
+}
+
+// true: the write is not done, it would change the running block
+static bool dynrec_paged_write(PhysPt addr,Bit32u val,Bit32u esp,Bitu size) {
+	PagedAccess access(addr,size,esp,true);
+	if ((addr&4095)+size<=4096 && !get_tlb_write(addr) && (get_tlb_writehandler(addr)->flags & (PFLAG_HASCODE16|PFLAG_HASCODE32))) {
+		return size==4 ? mem_writed_checked_drc(addr,val) : size==2 ? mem_writew_checked_drc(addr,(Bit16u)val) : mem_writeb_checked_drc(addr,(Bit8u)val);
+	}
+	if (size==4) mem_writed(addr,val);
+	else if (size==2) mem_writew(addr,(Bit16u)val);
+	else mem_writeb(addr,(Bit8u)val);
+	return false;
 }
 
 #include "ppc64be_fpstate.h"
@@ -189,15 +258,26 @@ static void dyn_linear_read(HostReg addr,HostReg dst,Bitu size,bool clean) {
 	slow_path_done(SLOW_LINEAR, addr, dst, size);
 }
 
+// the linear address reg+offset of the stack or data segment, in reg itself or in tmp
+static HostReg gen_flat_address(HostReg tmp,HostReg reg,Bit32u offset) {
+	offset += dyn_base;
+	if (!offset) return reg;
+	const Bit32u low = (Bit32u)(Bit32s)(Bit16s)offset;
+	if (offset!=low) {
+		IMM_OP(15, tmp, reg, (offset-low)>>16);                         // addis
+		reg = tmp;
+	}
+	if (low) IMM_OP(14, tmp, reg, low);                                 // addi
+	return tmp;
+}
+
 // r10 = new stack offset within the stack mask, r11 = mask
 // push: value in FC_OP1; pop: value to FC_RETOP
 static void gen_stack_access(bool push,Bitu size) {
 	if (dyn_flat) {
 		const HostReg esp = mir_use(DRC_REG_ESP);
-		if (push) {
-			IMM_OP(14, HOST_R7, esp, 0u-(Bit32u)size);                  // addi r7,esp,-size
-			dyn_inline_write(HOST_R7, FC_OP1, size);
-		} else dyn_linear_read(esp, FC_RETOP, size, true);
+		if (push) dyn_inline_write(gen_flat_address(HOST_R7, esp, 0u-(Bit32u)size), FC_OP1, size);
+		else dyn_linear_read(gen_flat_address(HOST_R7, esp, 0), FC_RETOP, size, !dyn_base);
 		IMM_OP(14, esp, esp, push ? 0u-(Bit32u)size : size);            // addi esp,esp,+-size
 		mir_written(DRC_REG_ESP);
 		return;
@@ -318,6 +398,10 @@ static void dyn_fill_slow_paths(void) {
 				else gen_load_param_reg(slow.addr, 0);
 				slow.addr = FC_OP1;
 			}
+			if (slow.kind==SLOW_READ && slow.is_number) {
+				gen_mov_dword_to_reg_imm(FC_OP1, slow.number);
+				slow.addr = FC_OP1;
+			}
 		}
 		// a write into code compares its address with the running block, found by reg_eip
 		mir_store(mir_dirty & (all ? MIR_MEMORY : slow.kind==SLOW_WRITE ? 1u<<MIR_CYCLES | 1u<<MIR_EIP : 1u<<MIR_CYCLES));
@@ -333,8 +417,16 @@ static void dyn_fill_slow_paths(void) {
 			cache_addd(0x48000001 | ((mir_reload_addr-ppc_addr32(cache.pos)) & 0x03FFFFFC)); // bl reload
 		} else {
 			const bool read = slow.kind==SLOW_READ;
+			const bool paged = dyn_flat && !dyn_linear;
 			void* func;
-			if (read) func = slow.size==4 ? (void*)&mem_readd_checked_drc :
+			if (paged) {
+				func = read ? (void*)&dynrec_paged_read : (void*)&dynrec_paged_write;
+				if (!read) {
+					gen_mov_regs(FC_OP2, slow.val);
+					if (slow.size==2) gen_extend_word(false, FC_OP2);
+					if (slow.size==1) gen_extend_byte(false, FC_OP2);
+				}
+			} else if (read) func = slow.size==4 ? (void*)&mem_readd_checked_drc :
 				slow.size==2 ? (void*)&mem_readw_checked_drc : (void*)&mem_readb_checked_drc;
 			else {
 				func = slow.size==4 ? (void*)&mem_writed_checked_drc :
@@ -344,8 +436,22 @@ static void dyn_fill_slow_paths(void) {
 				if (slow.size==1) gen_extend_byte(false, FC_OP2);
 			}
 			gen_load_param_reg(slow.addr, 0);
+			if (paged) {
+				const Bitu param = read ? 1 : 2;
+				if (slow.valid>>DRC_REG_ESP & 1) gen_load_param_reg(HOST_MIR(DRC_REG_ESP), param);
+				else gen_load_param_imm(0, param);
+				gen_load_param_imm(slow.size, param+1);
+			}
 			gen_call_code(func);
 			mir_dirty &= ~(1u<<MIR_CYCLES);
+			if (paged && read) {
+				mir_load(MIR_CYCLES);
+				gen_mov_regs(slow.val, FC_RETOP);
+				if (slow.moved) slow_path_save(slow.save, slow.save_cr, true);
+				gen_jump_code(ppc_addr32(slow.back));
+				mir_unreachable();
+				continue;
+			}
 			save_info_dynrec[used_save_info_dynrec].branch_pos = gen_create_branch_long_nonzero(FC_RETOP, false);
 			save_info_dynrec[used_save_info_dynrec].cycles = slow.cycles;
 			save_info_dynrec[used_save_info_dynrec].eip_change = slow.eip_change;
@@ -445,8 +551,9 @@ static Bitu dynrec_next_block(Bit32u eip) {
 	CodePageHandlerDynRec * handler = (CodePageHandlerDynRec *)get_tlb_readhandler(ip);
 	if (!(handler->flags & (cpu.code.big ? PFLAG_HASCODE32 : PFLAG_HASCODE16))) return 0;
 	CacheBlockDynRec * block = handler->FindCacheBlock(ip & 4095);
-	if (!block || (block->flat && !dyn_is_flat())) return 0;
-	if (block->flat && mem_linear_limit) {
+	if (!block || !dyn_fits(block)) return 0;
+	if (block->flat) {
+		next_blocks_select();
 		// remember it for the code that dyn_return_indirect() makes
 		auto& entry = next_blocks[eip%NEXT_BLOCKS];
 		entry.eip = eip;

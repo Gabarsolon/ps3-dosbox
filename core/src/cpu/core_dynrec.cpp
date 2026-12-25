@@ -202,7 +202,7 @@ CacheBlockDynRec * LinkBlocks(BlockReturn ret) {
 		// see if the target is an already translated block
 		block=temp_handler->FindCacheBlock(temp_ip & 4095);
 #ifdef DRC_DIRECT
-		if (block && block->flat && !cache.block.running->flat) return NULL;
+		if (block && block->flat && !(cache.block.running->flat && cache.block.running->base==block->base && cache.block.running->linear==block->linear)) return NULL;
 #endif
 		if (block) { // found it, link the current block to
 			cache.block.running->LinkTo(ret==BR_Link2,block);
@@ -245,7 +245,7 @@ Bits CPU_Core_Dynrec_Run(void) {
 		// find correct Dynamic Block to run
 		CacheBlockDynRec * block=chandler->FindCacheBlock(ip_point&4095);
 #ifdef DRC_DIRECT
-		if (block && block->flat && !dyn_is_flat()) {
+		if (block && !dyn_fits(block)) {
 			// the segments are different now, translate it again without that assumption
 			block->Clear();
 			block=NULL;
@@ -272,6 +272,9 @@ Bits CPU_Core_Dynrec_Run(void) {
 		}
 
 run_block:
+#ifdef DRC_DIRECT
+		if (block->flat) next_blocks_select();
+#endif
 		cache.block.running=0;
 		// now we're ready to run the dynamic code block
 //		BlockReturn ret=((BlockReturn (*)(void))(block->cache.start))();

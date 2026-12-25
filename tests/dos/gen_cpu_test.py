@@ -2,20 +2,26 @@
 """Writes a DOS program (nasm source) that runs random x86 instructions and
 saves all registers, flags and touched memory to a file.
 
-  gen_cpu_test.py <seed> <16|32|flat> <output name> [int|string|flow|fpu|pixel|video|mix]
+  gen_cpu_test.py <seed> <16|32|flat|based|paged> <output name> [int|string|flow|fpu|pixel|video|mix]
 
 16 = real mode, 32 = 32-bit code in protected mode, flat = 32-bit code with
 segments that start at address 0; data and stack are above 1 MB then, like in
-the programs of DOS extenders. The same program is run
+the programs of DOS extenders. based = the same with another start address of all
+segments. paged = like a program made with DJGPP: the segments start at 10000000h,
+paging is on, and pages of the data area are missing now and then; the handler
+of the page fault brings them back. The same program is run
 with the interpreter and with the recompiler; the files have to be equal.
 """
 import random
 import sys
 
 seed, name = int(sys.argv[1]), sys.argv[3]
-flat = sys.argv[2] == "flat"
+paged = sys.argv[2] == "paged"
+BASE = {"based": 0x40000, "paged": 0x10000000}.get(sys.argv[2], 0)  # of the segments
+flat = sys.argv[2] in ("flat", "based", "paged")
 bits = 32 if flat else int(sys.argv[2])
 DATA = 0x200000 if flat else 0  # where the data area starts
+LOW = 0 if paged else BASE  # what to take off to get at an address below 1 MB
 kind = sys.argv[4] if len(sys.argv) > 4 else "mix"
 R = random.Random(seed * 1000 + bits + flat)
 BLOCKS = int(sys.argv[5]) if len(sys.argv) > 5 else 80 if kind == "pixel" else 330
@@ -261,7 +267,13 @@ def i_stack():
 
 def base(reg):
     """the code does not start at address 0 of its segment"""
-    return ["add %s,[gs:realbase]" % reg] if flat else []
+    return ["add %s,[gs:codebase]" % reg] if flat else []
+
+
+def i_missing():
+    """takes pages of the data area away; the next access gets a page fault"""
+    pages = ["and byte [%d],0FEh" % (0x301000 + 4 * ((DATA >> 12) + R.choice([0, 0, 0, 1, R.randrange(0, 20)]))) for _ in range(R.randrange(1, 4))]
+    return pages + ["push eax", "mov eax,cr3", "mov cr3,eax", "pop eax"]
 
 
 def i_flow():
@@ -313,7 +325,7 @@ def i_pixel():
     out = []
     src, a, step, step2 = "esi", "eax", "ebx", None
     kind = R.randrange(4)
-    low = 0x80000 if R.random() < 0.1 else DATA  # a copy below 1 MB
+    low = 0x80000 - LOW if R.random() < 0.1 else DATA  # a copy below 1 MB
     if kind == 0:  # two parts of one counter
         sh, bits_y = R.randrange(20, 31), R.randrange(1, 9)
         lowbit = R.randrange(4, 12)
@@ -391,7 +403,7 @@ def i_video():
     takes the way of the rare cases, and nothing may get lost there."""
     ptr = R.choice(["edi", "esi", "ebx"])
     regs = [r for r in R32 if r != ptr]
-    out = ["mov %s,%d" % (ptr, 0xA0000 + R.randrange(0, 60000))]
+    out = ["mov %s,%d" % (ptr, 0xA0000 - LOW + R.randrange(0, 60000))]
     for _ in range(R.randrange(4, 14)):
         x, y = R.sample(regs, 2)
         sz = R.choice([8, 8, 16, 32])
@@ -410,7 +422,7 @@ def i_video():
 def i_video_string():
     """String instructions from and to the video memory, also over the end of a page."""
     n, wrap = R.randrange(1, 700), R.random() < 0.3
-    video = 0xA0000 + (0x1000 * R.randrange(1, 15) - R.randrange(0, 900) if wrap else R.choice([0, 320, R.randrange(0, 60000)]))
+    video = 0xA0000 - LOW + (0x1000 * R.randrange(1, 15) - R.randrange(0, 900) if wrap else R.choice([0, 320, R.randrange(0, 60000)]))
     data = DATA + R.randrange(0, 900)
     op = R.choice(["movs", "movs", "movs", "stos"]) + R.choice("bwd")
     src, dst = R.choice([(data, video), (data, video), (video, data), (video, video + R.randrange(-9, 900))])
@@ -540,7 +552,8 @@ else:
   pop eax
   %endmacro
   mov [cs:realbase],eax
-  setbase d_code32
+  mov [cs:codebase],eax
+%s  setbase d_code32
   setbase d_code16
   setbase d_self
   setbase d_stack
@@ -588,14 +601,60 @@ real:
   sti
   jmp finish
 bits 32
-tests:""")
+tests:""".replace("%s", "  sub dword [cs:codebase],%d\n" % LOW if LOW else ""))
+START = STOP = ""
+if paged:
+    # 4 MB at 0 and at 10000000h; the page tables are at 300000h
+    START = """  mov ax,48h
+  mov ds,ax
+  mov edi,300000h
+  mov ecx,1024
+.dir:
+  mov dword [edi],0
+  add edi,4
+  dec ecx
+  jnz .dir
+  mov dword [300000h],301007h
+  mov dword [300100h],301007h
+  mov eax,7
+  mov ecx,1024
+.table:
+  mov [edi],eax
+  add edi,4
+  add eax,1000h
+  dec ecx
+  jnz .table
+  mov eax,fault
+  add eax,[gs:codebase]
+  mov [gs:idt+14*8],ax
+  shr eax,16
+  mov [gs:idt+14*8+6],ax
+  mov eax,idt
+  add eax,[gs:realbase]
+  mov [gs:idtr+2],eax
+  lidt [gs:idtr]
+  mov eax,300000h
+  mov cr3,eax
+  mov eax,cr0
+  or eax,80000000h
+  mov cr0,eax
+  jmp short .on
+.on:
+"""
+    STOP = """  mov eax,cr0
+  and eax,7FFFFFFFh
+  mov cr0,eax
+  jmp short .off
+.off:
+  lidt [gs:realidt]
+"""
 if flat:
     # from here on the segments start at 0; the results still go to the old data area
     p("""  pushad
   in al,92h
   or al,2
   out 92h,al
-  mov ax,40h
+%s  mov ax,40h
   mov ds,ax
   mov es,ax
   xor esi,esi
@@ -610,7 +669,7 @@ if flat:
   mov esp,230000h
   push eax
   mov eax,flatcode
-  add eax,[gs:realbase]
+  add eax,[gs:codebase]
   push dword 38h
   push eax
   retf
@@ -630,12 +689,12 @@ flatcode:
   mov ds,ax
   jmp 08h:flatdone
 flatdone:
-  ret
+%s  ret
 savedesp dd 0
 flatdata dw 40h
-flattests:""")
+flattests:""" % (START, STOP))
     if kind == "pixel":
-        p("  mov esi,200000h\n  mov edi,80000h\n  mov ecx,400h\n  cld\n  rep movsd")
+        p("  mov esi,200000h\n  mov edi,%d\n  mov ecx,400h\n  cld\n  rep movsd" % (0x80000 - LOW))
 for b in range(BLOCKS):
     p("; block %d" % b)
     for r in R32:
@@ -643,7 +702,7 @@ for b in range(BLOCKS):
     p("  push %s %d" % ("word" if bits == 16 else "dword", R.getrandbits(12) & 0x8D5 | 2))
     p("  popf" if bits == 16 else "  popfd")
     for _ in range(R.randrange(1, 5)):
-        for line in R.choice(SETS[kind])():
+        for line in (i_missing if paged and R.random() < 0.15 else R.choice(SETS[kind]))():
             p("  " + line)
     p("  call save")
 p("  ret")
@@ -689,6 +748,7 @@ dataseg dw 0
 outptr dw 0
 realcs dw 0
 realbase dd 0
+codebase dd 0
 savesp dw 0
 align 4
 constants:
@@ -710,7 +770,27 @@ d_stack: dw 0FFFFh,0
   db 0,92h,0CFh,0
 d_real: dw 0FFFFh,0
   db 0,92h,0,0
-  dq 00CF9A000000FFFFh
+  dq %s
+  dq %s
   dq 00CF92000000FFFFh
-gdtr: dw 71
-  dd 0""")
+gdtr: dw 79
+  dd 0""" % tuple("0%02XCF%02X%06XFFFFh" % (BASE >> 24, a, BASE & 0xFFFFFF) for a in (0x9A, 0x92)))
+if paged:
+    p("""align 8
+idt:
+  times 14 dq 0
+  dw 0,38h,8E00h,0
+idtr: dw 14*8+7
+  dd 0
+realidt: dw 3FFh
+  dd 0
+bits 32
+fault:
+  push eax
+  mov eax,cr2
+  shr eax,12
+  and eax,3FFh
+  or byte [%d+eax*4],1
+  pop eax
+  add esp,4
+  iretd""" % 0x301000)

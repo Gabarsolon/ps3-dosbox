@@ -112,6 +112,15 @@ static struct {
 	PF_Entry entries[PF_QUEUESIZE];
 } pf_queue;
 
+#if (C_DYNREC)
+void CPU_Core_Dynrec_LayoutChanged(void);
+#endif
+static INLINE void PAGING_TLBChanged(void) {
+#if (C_DYNREC)
+	if (paging.enabled) CPU_Core_Dynrec_LayoutChanged();
+#endif
+}
+
 static Bits PageFaultCore(void) {
 	CPU_CycleLeft+=CPU_Cycles;
 	CPU_Cycles=1;
@@ -655,6 +664,7 @@ void PAGING_InitTLB(void) {
 }
 
 void PAGING_ClearTLB(void) {
+	PAGING_TLBChanged();
 	Bit32u * entries=&paging.links.entries[0];
 	for (;paging.links.used>0;paging.links.used--) {
 		Bitu page=*entries++;
@@ -667,6 +677,7 @@ void PAGING_ClearTLB(void) {
 }
 
 void PAGING_UnlinkPages(Bitu lin_page,Bitu pages) {
+	PAGING_TLBChanged();
 	for (;pages>0;pages--) {
 		paging.tlb.read[lin_page]=0;
 		paging.tlb.write[lin_page]=0;
@@ -754,6 +765,7 @@ void PAGING_InitTLB(void) {
 }
 
 void PAGING_ClearTLB(void) {
+	PAGING_TLBChanged();
 	Bit32u * entries=&paging.links.entries[0];
 	for (;paging.links.used>0;paging.links.used--) {
 		Bitu page=*entries++;
@@ -767,6 +779,7 @@ void PAGING_ClearTLB(void) {
 }
 
 void PAGING_UnlinkPages(Bitu lin_page,Bitu pages) {
+	PAGING_TLBChanged();
 	for (;pages>0;pages--) {
 		tlb_entry *entry = get_tlb_entry(lin_page<<12);
 		entry->read=0;

@@ -43,8 +43,10 @@ public:
 	Bit32u * link_pos[2];
 	// where they go while there is no link
 	const Bit8u * link_stub[2];
-	// translated for DS and SS that cover all memory from address 0
-	bool flat;
+	// translated for DS and SS that start at base, see dyn_fits(); linear: and for
+	// memory without paging
+	bool flat,linear;
+	Bit32u base;
 	// make the jump of link index go to target (0: no link)
 	void PatchLink(Bitu index,const Bit8u * target);
 #else
@@ -467,8 +469,8 @@ static CacheBlockDynRec * cache_getblock(void) {
 }
 
 #if defined(C_TARGETCPU) && (C_TARGETCPU == PPC64BE)
-// Targets of return instructions in flat programs without paging, by eip.
-// An entry goes with its block, and all of them when the memory layout changes.
+// Targets of return instructions in flat programs, by eip. An entry goes with its
+// block, and all of them when the memory layout or the segments change.
 #define NEXT_BITS 10
 #define NEXT_BLOCKS (1u<<NEXT_BITS)
 static struct { Bit32u eip,code; } next_blocks[NEXT_BLOCKS] __attribute__((aligned(8)));

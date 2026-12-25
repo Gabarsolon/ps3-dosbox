@@ -17,8 +17,9 @@
 	  size of the guest memory first, so the load can always be done,
 	- orders everything by the longest way to the end.
 
-	Only for flat programs without paging: no memory access can raise an exception
-	there, so the guest registers need not be exact at each of them. The exception
+	Only for flat programs: no memory access can raise an exception there, so the
+	guest registers need not be exact at each of them (with paging, the handler of a
+	page fault runs inside the access, see dynrec_paged_read()). The exception
 	is a write into the block itself. If the address is known, that stretch keeps
 	its order; a write through a register into the rest of its own block is not
 	handled. The code for
@@ -29,7 +30,7 @@ enum { SCH_INPUT = 2560, SCH_NODES = 640, SCH_VALUES = 900, SCH_EDGES = 12000, S
 enum { SCH_FX, SCH_LS, SCH_BR, SCH_FP };
 enum { SCH_CR = 32, SCH_CA = 40, SCH_REGS = 41 };	// numbers behind the general registers
 enum { SCH_NOMEM, SCH_HOST_LOAD, SCH_HOST_STORE, SCH_LOAD, SCH_STORE };
-enum { SCH_PLAIN, SCH_CHECK, SCH_CHECKED_STORE };
+enum { SCH_PLAIN, SCH_CHECK, SCH_CHECKED_STORE, SCH_CHECKED_LOAD };
 #define SCH_CONST (-2)	// the base of a value that is a constant
 // The registers of the FPU and cr2 (number 32) keep their names, ppc64be_x87.h
 // already takes a new one for each result.
@@ -39,7 +40,8 @@ enum {
 	SCH_ANYWHERE = -1,
 	SCH_HOST = -3,		// a known address
 	SCH_STACK = -4,		// offset from r1
-	SCH_TABLE = -5		// something the generated code never changes
+	SCH_TABLE = -5,		// something the generated code never changes
+	SCH_CODE = -6		// guest memory, somewhere
 };
 // a load needs this long after the store to the same place
 #define SCH_FORWARD 45
@@ -64,6 +66,7 @@ struct SchNode {
 	Bit16s root;			// address of guest memory
 	Bit32u offset;
 	Bit16s record;
+	bool below;				// the check of the page border: too low, not too high
 	Bit8s fp_def,fp_uses,fp_use[3];
 	Bit16s waits,first_edge;	// for the order
 	Bit32s ready,priority;
@@ -87,6 +90,8 @@ static struct {
 	bool keep[SCH_INPUT];		// stays as it is
 	bool label[SCH_INPUT+1],inside[SCH_INPUT+1];
 	Bit64u live[SCH_INPUT+1];
+	Bit64u made[SCH_INPUT+1];	// registers that code before this place has set
+	Bit64u through;			// needed behind the stretch, set before it
 	Bitu count,used;
 	SchNode node[SCH_NODES];
 	SchValue value[SCH_VALUES];
@@ -96,7 +101,8 @@ static struct {
 	Bit16s order[SCH_NODES];
 	struct { Bit32u address; Bit16s value,cr; } page[8];
 	struct { Bit32u address; Bit16s value,shadow; } stored[16];
-	int pages,stores;
+	struct { Bit32u table,offset; Bit16s root,host,cr,place; } look[8];	// pages that were looked up
+	int pages,stores,looks;
 	SlowPath saved[129];
 	int window;					// how far a value may be kept for another use
 	bool failed;
@@ -250,6 +256,7 @@ static SchNode& sch_add(Bit32u op,Bitu unit,Bitu latency) {
 	n.uses = 0;
 	n.def = n.cr_def = n.cr_use[0] = n.cr_use[1] = n.root = n.record = -1;
 	n.offset = 0;
+	n.below = false;
 	n.fp_def = -1;
 	n.fp_uses = 0;
 	return n;
@@ -331,6 +338,63 @@ static INLINE bool sch_overlap(const SchNode& a,const SchNode& b) {
 	return d<b.size || 0u-d<a.size;
 }
 
+// Has this stretch stored to a constant address? Then take the value from there.
+static bool sch_known(Bit32u address,HostReg reg) {
+	for (int i=0;i<sch.stores;i++) if (sch.stored[i].address==address) {
+		int v = sch.stored[i].value;
+		if (!sch_available(v) || sch.value[v].fixed==0) v = sch.stored[i].shadow;
+		if (!sch_near(v)) return false;
+		SchNode& n = sch_add(PPC_EXT(0, 0, 0, 444, 0), SCH_FX, 2);
+		sch_use(n, v, 21);
+		sch_use(n, v, 11);
+		const int d = sch_def(n, 16, reg);
+		sch.value[d].copy = (Bit16s)v;
+		return true;
+	}
+	return false;
+}
+
+// a copy of a value that will be stored, in case its register changes; mostly not needed
+static int sch_shadow(int val) {
+	if (sch.value[val].fixed<0) return val;
+	SchNode& n = sch_add(PPC_EXT(0, 0, 0, 444, 0), SCH_FX, 2);
+	sch_use(n, val, 21);
+	sch_use(n, val, 11);
+	const int shadow = sch_def(n, 16);
+	sch.value[shadow].copy = (Bit16s)val;
+	return shadow;
+}
+
+// Which stored values are still known behind this store? shadow: -1 if its own value is not.
+static void sch_stored(const SchNode& store,int val,int shadow) {
+	int kept = 0;
+	for (int i=0;i<sch.stores;i++) {
+		SchNode old;
+		old.root = SCH_CONST;
+		old.offset = sch.stored[i].address;
+		old.size = 4;
+		if (!sch_overlap(store, old)) sch.stored[kept++] = sch.stored[i];
+	}
+	sch.stores = kept;
+	if (shadow<0) return;
+	if (kept==16) {
+		for (int i=1;i<16;i++) sch.stored[i-1] = sch.stored[i];
+		kept--;
+	}
+	sch.stored[kept].address = store.offset;
+	sch.stored[kept].value = (Bit16s)val;
+	sch.stored[kept].shadow = (Bit16s)shadow;
+	sch.stores = kept+1;
+}
+
+// A block that changes its own code stops at this write (SMC_CURRENT_BLOCK) and
+// needs exact registers there: leave the stretch as it was. The code that was only
+// looked at (dyn_scanned) belongs to the block as well. (Duke Nukem 3D)
+static bool sch_own_code(int root,Bit32u offset,Bitu size) {
+	const Bit32u end = decode.code>dyn_scanned ? decode.code : dyn_scanned;
+	return root==SCH_CONST && offset+size>(Bit32u)decode.code_start && offset<end;
+}
+
 // a read with dyn_linear_read()
 static void sch_read(int k) {
 	auto& slow = slow_paths[k];
@@ -340,17 +404,7 @@ static void sch_read(int k) {
 	if (sch_plain_memory(a, size)) {
 		slow.kind = SLOW_NONE;
 		const Bit32u address = sch.value[a].offset;
-		if (size==4) for (int i=0;i<sch.stores;i++) if (sch.stored[i].address==address) {
-			int v = sch.stored[i].value;
-			if (!sch_available(v) || sch.value[v].fixed==0) v = sch.stored[i].shadow;
-			if (!sch_near(v)) break;
-			SchNode& n = sch_add(PPC_EXT(0, 0, 0, 444, 0), SCH_FX, 2);
-			sch_use(n, v, 21);
-			sch_use(n, v, 11);
-			const int d = sch_def(n, 16, slow.val);
-			sch.value[d].copy = (Bit16s)v;
-			return;
-		}
+		if (size==4 && sch_known(address, slow.val)) return;
 		const Bit32u host = (Bit32u)(Bitu)mem_linear_base-0x100000+address;
 		SchNode* n;
 		if (size==1) {
@@ -410,11 +464,7 @@ static void sch_write(int k) {
 	const Bit32u offset = sch.value[a].offset;
 	const Bitu wide = sizeof(HostPt)==8;
 	if (sch.value[val].fixed==0) sch.failed = true;	// the rare case needs r0
-	// A block that changes its own code stops at this write (SMC_CURRENT_BLOCK) and
-	// needs exact registers there: leave the stretch as it was. The code that was only
-	// looked at (dyn_scanned) belongs to the block as well. (Duke Nukem 3D)
-	const Bit32u end = decode.code>dyn_scanned ? decode.code : dyn_scanned;
-	if (root==SCH_CONST && offset+size>(Bit32u)decode.code_start && offset<end) sch.failed = true;
+	if (sch_own_code(root, offset, size)) sch.failed = true;
 	const Bit32u table = ppc_addr32(&paging.tlb.write[0]);
 	const bool plain = sch_plain_memory(a, size);
 	int cr = -1, cross = -1, host;
@@ -478,14 +528,7 @@ static void sch_write(int k) {
 			host = sch_def(clean, 16);
 		}
 	}
-	int shadow = val;
-	if (plain && size==4 && sch.value[val].fixed>=0) {	// a copy, in case the register changes; mostly not needed
-		SchNode& n = sch_add(PPC_EXT(0, 0, 0, 444, 0), SCH_FX, 2);
-		sch_use(n, val, 21);
-		sch_use(n, val, 11);
-		shadow = sch_def(n, 16);
-		sch.value[shadow].copy = (Bit16s)val;
-	}
+	const int shadow = plain && size==4 ? sch_shadow(val) : -1;
 	SchNode& store = sch_add(size==1 ? PPC_IMM(38, 0, 0, 0) : PPC_EXT(0, 0, 0, size==4 ? 662 : 918, 0), SCH_LS, 1);
 	store.kind = SCH_CHECKED_STORE;
 	store.mem = SCH_STORE;
@@ -502,27 +545,134 @@ static void sch_write(int k) {
 	if (!plain) sch_use(store, a, 255);
 	sch.rare = true;
 
-	// which stored values are still known?
-	const int me = (int)(&store-sch.node);
-	int kept = 0;
-	for (int i=0;i<sch.stores;i++) {
-		SchNode old;
-		old.root = SCH_CONST;
-		old.offset = sch.stored[i].address;
-		old.size = 4;
-		if (!sch_overlap(sch.node[me], old)) sch.stored[kept++] = sch.stored[i];
+	sch_stored(store, val, shadow);
+}
+
+/*
+	A read or write with gen_host_address() in a program with paging. Accesses to
+	the same page share the lookup: each checks that it stays inside the page, and that
+	the page was there. All reads come behind their checks (host address 0 cannot be
+	read), but that costs nothing if the branch is predicted.
+*/
+static void sch_paged(int k,bool write) {
+	auto& slow = slow_paths[k];
+	const int a = sch_resolve(sch_current(slow.addr));
+	const int val = write ? sch_resolve(sch_current(slow.val)) : -1;
+	const Bitu size = slow.size;
+	const Bit16s root = sch.value[a].root;
+	const Bit32u offset = sch.value[a].offset;
+	const Bitu wide = sizeof(HostPt)==8, shift = wide ? 3 : 2;
+	const bool number = root==SCH_CONST && (offset&4095)+size<=4096;
+	if (write && (sch.value[val].fixed==0 || sch_own_code(root, offset, size))) {
+		sch.failed = true;
+		return;
 	}
-	sch.stores = kept;
-	if (plain && size==4) {
-		if (kept==16) {
-			for (int i=1;i<16;i++) sch.stored[i-1] = sch.stored[i];
-			kept--;
+	// normal memory? (video memory can give back something else)
+	const bool plain = number && size==4 && get_tlb_read(offset) && get_tlb_write(offset);
+	if (!write && plain && sch_known(offset, slow.val)) {
+		slow.kind = SLOW_NONE;
+		return;
+	}
+	const Bit32u table = write ? ppc_addr32(&paging.tlb.write[0]) : ppc_addr32(&paging.tlb.read[0]);
+	int found = -1;
+	for (int i=sch.looks-1;i>=0 && found<0;i--) {
+		const auto& l = sch.look[i];
+		if (l.table!=table || l.root!=root || !sch_near(l.host) || !sch_near(l.cr)) continue;
+		const Bit32s d = (Bit32s)(offset-l.offset);
+		if (number ? (offset^l.offset)>>12 : (d<=-2048 || d>=2048 || (d<0 && (Bitu)-d<size) || !sch_near(l.place))) continue;
+		found = i;
+	}
+	if (found<0) {
+		int t,x,place = -1;
+		if (number) {
+			const Bit32u entry = table+(offset>>12)*(Bit32u)sizeof(HostPt);
+			const Bit32u low = (Bit32u)(Bit32s)(Bit16s)entry;
+			const int base = sch_sum(SCH_CONST, entry-low, -1, true);
+			SchNode& look = sch_add(PPC_IMM(wide ? 58 : 32, 0, 0, low), SCH_LS, 5);
+			sch_use(look, base, 16);
+			look.mem = SCH_HOST_LOAD;
+			look.root = SCH_TABLE;
+			t = sch_def(look, 21);
+			x = sch_sum(SCH_CONST, offset, -1, true);
+		} else {
+			SchNode& in_page = sch_add(PPC_RLW(21, 0, 0, 0, 20, 31, 0), SCH_FX, 2);
+			sch_use(in_page, a, 21);
+			place = sch_def(in_page, 16);
+			SchNode& index = sch_add(PPC_RLW(21, 0, 0, 20+shift, 12-shift, 31-shift, 0), SCH_FX, 2);
+			sch_use(index, a, 21);
+			const int i = sch_def(index, 16);
+			SchNode& high = sch_add(PPC_IMM(15, 0, 0, (table+0x8000u)>>16), SCH_FX, 2);
+			sch_use(high, i, 16);
+			const int h = sch_def(high, 21);
+			SchNode& look = sch_add(PPC_IMM(wide ? 58 : 32, 0, 0, table), SCH_LS, 5);
+			sch_use(look, h, 16);
+			look.mem = SCH_HOST_LOAD;
+			look.root = SCH_TABLE;
+			t = sch_def(look, 21);
+			x = a;
+			if (wide) {
+				SchNode& clean = sch_add(PPC_RLW(21, 0, 0, 0, 0, 31, 0), SCH_FX, 2);
+				sch_use(clean, a, 21);
+				x = sch_def(clean, 16);
+			}
 		}
-		sch.stored[kept].address = offset;
-		sch.stored[kept].value = (Bit16s)val;
-		sch.stored[kept].shadow = (Bit16s)shadow;
-		sch.stores = kept+1;
+		SchNode& test = sch_add(PPC_IMM(11, wide, 0, 0), SCH_FX, 2);        // cmpdi/cmpwi
+		sch_use(test, t, 16);
+		const int cr = sch_cr_def(test);
+		SchNode& sum = sch_add(PPC_EXT(0, 0, 0, 266, 0), SCH_FX, 2);
+		sch_use(sum, t, 16);
+		sch_use(sum, x, 11);
+		int host = sch_def(sum, 21);
+		if (!wide) {
+			SchNode& clean = sch_add(PPC_RLW(21, 0, 0, 0, 0, 31, 0), SCH_FX, 2);
+			sch_use(clean, host, 21);
+			host = sch_def(clean, 16);
+		}
+		if (sch.looks==8) {
+			for (int i=1;i<8;i++) sch.look[i-1] = sch.look[i];
+			sch.looks--;
+		}
+		found = sch.looks++;
+		auto& l = sch.look[found];
+		l.table = table;
+		l.root = root;
+		l.offset = offset;
+		l.host = (Bit16s)host;
+		l.cr = (Bit16s)cr;
+		l.place = (Bit16s)place;
 	}
+	const auto l = sch.look[found];
+	const Bit32s d = (Bit32s)(offset-l.offset);
+	int cross = -1;
+	if (!number && (d || size>1)) {
+		SchNode& test = sch_add(PPC_IMM(10, 0, 0, d<0 ? (Bit32u)-d : 4096-(Bit32u)size-(Bit32u)d), SCH_FX, 2); // cmplwi
+		sch_use(test, l.place, 16);
+		cross = sch_cr_def(test);
+	}
+	int host = l.host, more = -1;
+	if (d>0 && d<2048) more = sch_sum(SCH_CONST, (Bit32u)d, -1, true);
+	else if (d) host = sch_add_imm(host, (Bit32u)d);
+	const int shadow = write && plain ? sch_shadow(val) : -1;
+	const Bitu code = write ? (size==4 ? 662 : size==2 ? 918 : 215) : (size==4 ? 534 : size==2 ? 790 : 87);
+	SchNode& n = sch_add(PPC_EXT(0, 0, 0, code, 0), SCH_LS, write ? 1 : 5);
+	n.kind = write ? SCH_CHECKED_STORE : SCH_CHECKED_LOAD;
+	n.mem = write ? SCH_STORE : SCH_LOAD;
+	n.size = (Bit8u)size;
+	n.root = root;
+	n.offset = offset;
+	n.record = (Bit16s)k;
+	n.below = d<0;
+	n.cr_use[0] = l.cr;
+	n.cr_use[1] = (Bit16s)cross;
+	if (write) sch_use(n, val, 21);
+	if (more>=0) sch_use(n, more, 16);
+	sch_use(n, host, 11);
+	slow.is_number = number;
+	slow.number = offset;
+	if (!number) sch_use(n, a, 255);
+	if (write) sch_stored(n, val, shadow);
+	else sch_def(n, 21, slow.val);
+	sch.rare = true;
 }
 
 // Numbers inside code that changes itself are read from the guest memory with their
@@ -538,9 +688,9 @@ static void sch_code_number(SchNode& n,const int* use,int uses) {
 	const Bitu kind = n.op>>26, x = (n.op>>1)&1023;
 	if (kind!=31) address += (Bit32u)(Bit32s)(Bit16s)(kind==58 ? n.op&0xFFFC : n.op&0xFFFF);
 	const Bit32u guest = address-((Bit32u)(Bitu)mem_linear_base-0x100000);
-	if (guest>=mem_linear_limit+0x100000) return;
+	if (guest>=(Bit32u)MEM_TotalPages()*4096) return;
 	n.mem = SCH_LOAD;
-	n.root = SCH_CONST;
+	n.root = dyn_linear ? SCH_CONST : SCH_CODE;	// with paging its address is not known
 	n.offset = guest;
 	n.size = kind==58 ? 8 : kind==32 || (kind==31 && (x==534 || x==23)) ? 4 : kind==34 || (kind==31 && x==87) ? 1 : 2;
 }
@@ -638,7 +788,7 @@ static bool sch_finish(Bit64u live) {
 	for (int r=0;r<SCH_CA;r++) {
 		const int w = sch.cur[r];
 		if (w<0 || !sch_temporary(r) || !(live>>r & 1) || sch.value[w].fixed==r) continue;
-		const bool behind = sch.value[w].def>last || sch.value[w].check==last;
+		const bool behind = sch.value[w].def>=last || sch.value[w].check==last;
 		if (sch.value[w].fixed<0 && behind && r!=0) {
 			sch.value[w].fixed = (Bit16s)r;
 			continue;
@@ -769,6 +919,7 @@ static void sch_find_edges(void) {
 			// the rare case changes these; and all of them stay in order
 			for (int r=0;r<SCH_REGS;r++) if (fixed[r]) writes(r, i);
 			if (n.kind==SCH_CHECKED_STORE) reads(HOST_MIR(MIR_EIP), i);	// the rare case stores it
+			if (!dyn_linear) reads(HOST_MIR(DRC_REG_ESP), i);
 			if (n.kind==SCH_CHECK) {
 				const int r = sch.value[n.use[1]].fixed;
 				if (r>=0 && !fixed[r]) writes(r, i);
@@ -810,7 +961,7 @@ static void sch_find_edges(void) {
 }
 
 static const Bit8u sch_pool[] = { 5,6,7,8,10,11,12,HOST_R29 };
-static const Bit8u sch_cr_pool[] = { 1,5,7 };
+static const Bit8u sch_cr_pool[] = { 1,3,4,5,7 };	// (6 is for code that stays as it is)
 
 // how many registers of a kind does this node free (>0) or need (<0)?
 static int sch_balance(const SchNode& n,bool cr) {
@@ -861,7 +1012,7 @@ static int sch_find_order(int registers,bool in_order) {
 					if (k==oldest) best = k;
 					continue;
 				}
-				if (((change<0 && live-change>limit) || (change_cr<0 && live_cr-change_cr>3))) {
+				if (((change<0 && live-change>limit) || (change_cr<0 && live_cr-change_cr>(int)sizeof(sch_cr_pool)))) {
 					tight = true;
 					continue;
 				}
@@ -887,8 +1038,8 @@ static int sch_find_order(int registers,bool in_order) {
 		for (int u=0;u<2;u++) if (n.cr_use[u]>=0) sch.value[n.cr_use[u]].left--;
 		sch.order[done++] = (Bit16s)i;
 		units |= 1u<<n.unit;
-		if (n.kind==SCH_CHECKED_STORE) units |= 1u<<SCH_BR;
-		issued += n.kind==SCH_CHECKED_STORE ? 2 : 1;
+		if (n.kind>=SCH_CHECKED_STORE) units |= 1u<<SCH_BR;
+		issued += n.kind>=SCH_CHECKED_STORE ? 2 : 1;
 		for (int e=n.first_edge;e>=0;e=sch.edge[e].next) {
 			SchNode& t = sch.node[sch.edge[e].to];
 			const Bit32s at = now+sch.edge[e].latency;
@@ -908,6 +1059,8 @@ static bool sch_emit(int count) {
 	Bit32u free = 0, free_cr = 0;
 	for (Bit8u r : sch_pool) free |= 1u<<r;
 	for (Bit8u r : sch_cr_pool) free_cr |= 1u<<r;
+	free &= ~(Bit32u)sch.through;
+	free_cr &= ~(Bit32u)(sch.through>>SCH_CR & 0xFF);
 	for (int i=0;i<sch.values;i++) {
 		SchValue& v = sch.value[i];
 		v.left = v.uses;
@@ -973,13 +1126,14 @@ static bool sch_emit(int count) {
 		} else {
 			if (n.cr_use[1]>=0) {
 				slow.branches[0] = start+pos*4;
-				sch.out[pos++] = PPC_IMM(16, 14, cr[1]*4+1, 0);         // bgt-
+				sch.out[pos++] = PPC_IMM(16, 14, cr[1]*4+(n.below ? 0 : 1), 0); // bgt-, blt-
 			}
 			slow.branches[1] = start+pos*4;
 			sch.out[pos++] = PPC_IMM(16, 14, cr[0]*4+2, 0);             // beq-
 			sch.out[pos++] = op;
-			slow.val = (HostReg)sch.value[n.use[0]].reg;
-			if (!slow.is_number) slow.addr = (HostReg)sch.value[n.use[2]].reg;
+			slow.val = (HostReg)sch.value[n.kind==SCH_CHECKED_STORE ? n.use[0] : n.def].reg;
+			if (n.kind==SCH_CHECKED_LOAD) slow.save &= ~(1u<<slow.val);
+			if (!slow.is_number) slow.addr = (HostReg)sch.value[n.use[n.uses-1]].reg;
 		}
 		slow.back = start+pos*4;
 	}
@@ -988,7 +1142,7 @@ static bool sch_emit(int count) {
 }
 
 static bool sch_stretch(Bitu from,Bitu to,int window,bool in_order) {
-	sch.nodes = sch.values = sch.pages = sch.stores = 0;
+	sch.nodes = sch.values = sch.pages = sch.stores = sch.looks = 0;
 	sch.failed = sch.rare = false;
 	sch.window = window;
 	for (int r=0;r<SCH_REGS;r++) sch.cur[r] = -1;
@@ -999,15 +1153,22 @@ static bool sch_stretch(Bitu from,Bitu to,int window,bool in_order) {
 			continue;
 		}
 		const Bit8u* back = slow_paths[k].back;
-		if (slow_paths[k].kind==SLOW_WRITE) sch_write(k);
+		if (!dyn_linear) sch_paged(k, slow_paths[k].kind==SLOW_WRITE);
+		else if (slow_paths[k].kind==SLOW_WRITE) sch_write(k);
 		else sch_read(k);
 		i = (Bitu)(back-decode.block->cache.start)/4;
 	}
 	const Bit64u live = sch.live[to];
 	if (sch.failed || !sch_finish(live)) return false;
 	sch_drop_unused(live);
+	sch.through = live & sch.made[from];
+	for (int r=0;r<SCH_REGS;r++) if (sch.cur[r]>=0) sch.through &= ~(1ull<<r);
 	int registers = (int)sizeof(sch_pool);
-	for (Bit8u r : sch_pool) for (int i=0;i<sch.values;i++) if (sch.value[i].fixed==r) { registers--; break; }
+	for (Bit8u r : sch_pool) {
+		bool taken = sch.through>>r & 1;
+		for (int i=0;i<sch.values && !taken;i++) taken = sch.value[i].fixed==r;
+		if (taken) registers--;
+	}
 	sch_find_edges();
 	if (sch.failed) return false;
 	return sch_emit(sch_find_order(registers, in_order));
@@ -1029,7 +1190,7 @@ static void dyn_schedule(void) {
 	if (++number<from || number>to) return;
 	if (from==to) fprintf(stderr,"block %ld at %x, %d host instructions\n",number,(unsigned)decode.code_start,(int)((cache.pos-decode.block->cache.start)/4));
 #endif
-	if (!dyn_flat || !dyn_linear) return;
+	if (!dyn_flat) return;
 	const Bit8u* start = decode.block->cache.start;
 	const Bitu count = (Bitu)(cache.pos-start)/4;
 	if (count>SCH_INPUT-1) return;
@@ -1047,7 +1208,7 @@ static void dyn_schedule(void) {
 		const Bitu back = (Bitu)(slow.back-start)/4;
 		Bitu first;
 		if (slow.kind==SLOW_LINEAR) first = (Bitu)(slow.branches[0]-start)/4-2;
-		else if (slow.kind==SLOW_WRITE) first = slow.size>1 ? (Bitu)(slow.branches[0]-start)/4-5 : (Bitu)(slow.branches[1]-start)/4-4;
+		else if (slow.kind==SLOW_WRITE || (slow.kind==SLOW_READ && !dyn_linear)) first = slow.size>1 ? (Bitu)(slow.branches[0]-start)/4-5 : (Bitu)(slow.branches[1]-start)/4-4;
 		else {
 			first = (Bitu)((slow.branches[0] ? slow.branches[0] : slow.branches[1])-start)/4;
 			for (Bitu i=first;i<back;i++) sch.keep[i] = true;
@@ -1087,6 +1248,8 @@ static void dyn_schedule(void) {
 			if (t>(Bits)i && t<=(Bits)count) live |= sch.live[t];
 			else if (!sch.inside[i] && !sch.guard[i]) live = SCH_ALL;
 			live |= 1ull<<(SCH_CR+((op>>18)&7));
+		} else if (kind==31 && (((op>>1)&1023)==4 || ((op>>1)&1023)==68)) {
+			live |= 1ull<<((op>>16)&31) | 1ull<<((op>>11)&31);	// tw, td (test builds)
 		} else if (!sch_info(op, f)) live = SCH_ALL;
 		else {
 			if (f.def>=0) live &= ~(1ull<<f.def);
@@ -1095,6 +1258,23 @@ static void dyn_schedule(void) {
 			for (int u=0;u<f.uses;u++) live |= 1ull<<f.use[u];
 		}
 		sch.live[i] = live;
+	}
+	for (Bitu i=0;i<=count;i++) sch.made[i] = 0;
+	for (Bitu i=0;i<count;i++) {
+		const Bit32u op = sch.in[i], kind = op>>26;
+		Bit64u made = sch.made[i];
+		if (kind==16 || (kind==18 && !(op&1))) {
+			const Bits t = sch_target(i, op);
+			if (t>(Bits)i && t<=(Bits)count) sch.made[t] |= made;
+			if (kind==18) made = 0;
+		} else if (kind==18) made = (made & 1ull<<HOST_R29) | 1ull<<HOST_R3;	// what a function keeps
+		else if (!sch_info(op, f)) {
+			if (kind!=31 || (((op>>1)&1023)!=4 && ((op>>1)&1023)!=68)) made = SCH_ALL;
+		} else {
+			if (f.def>=0) made |= 1ull<<f.def;
+			if (f.cr_def>=0) made |= 1ull<<(SCH_CR+f.cr_def);
+		}
+		sch.made[i+1] |= made;
 	}
 
 	sch.used = 0;

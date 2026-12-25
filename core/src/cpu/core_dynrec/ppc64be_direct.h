@@ -125,7 +125,10 @@ static const Bit8u* dyn_keep_to;
 static void dyn_direct_start(void) {
 	dyn_flat = dyn_is_flat();
 	dyn_linear = cpu.code.big && mem_linear_limit!=0;
+	dyn_base = dyn_flat ? SegPhys(ds) : 0;
 	decode.block->flat = dyn_flat;
+	decode.block->linear = mem_linear_limit!=0;
+	decode.block->base = dyn_base;
 	dyn_flags.state = FLAGS_UNKNOWN;
 	dyn_scanned = decode.code_start;
 	dyn_keep_from = dyn_keep_to = 0;
@@ -352,7 +355,12 @@ static HostReg direct_ea(bool with_segment=true) {
 	const int base = ins.base, index = ins.index;
 	int seg = ins.seg;
 	if (seg<0) seg = (base==DRC_REG_ESP || base==DRC_REG_EBP) ? DRC_SEG_SS : DRC_SEG_DS;
-	if (!with_segment || (dyn_flat && (seg==DRC_SEG_SS || seg==DRC_SEG_DS))) seg = -1;
+	Bit32u start = 0;	// of the segment, if it is a constant
+	if (!with_segment) seg = -1;
+	else if (dyn_flat && (seg==DRC_SEG_SS || seg==DRC_SEG_DS)) {
+		seg = -1;
+		start = dyn_base;
+	}
 	if (index>=0) {
 		acc = mir_use(index);
 		if (ins.scale) {
@@ -377,11 +385,12 @@ static HostReg direct_ea(bool with_segment=true) {
 			ppc_rlwinm(FC_ADDR, (HostReg)acc, 0, 16, 31);
 		}
 		acc = FC_ADDR;
+		if (start) ppc_addi(FC_ADDR, FC_ADDR, start);
 	} else if (acc<0) {
-		ppc_li(FC_ADDR, ins.disp);
+		ppc_li(FC_ADDR, ins.disp+start);
 		acc = FC_ADDR;
-	} else if (ins.disp) {
-		ppc_addi(FC_ADDR, (HostReg)acc, ins.disp);
+	} else if (ins.disp+start) {
+		ppc_addi(FC_ADDR, (HostReg)acc, ins.disp+start);
 		acc = FC_ADDR;
 	}
 	if (seg>=0) {
@@ -394,7 +403,7 @@ static HostReg direct_ea(bool with_segment=true) {
 
 static void direct_read(HostReg ea,HostReg dst,Bitu size) {
 	// frame and stack pointers have a clean upper half
-	const bool clean = dyn_flat && ins.ad32 && ins.index<0 && ins.seg<0 && (ins.base==DRC_REG_ESP || ins.base==DRC_REG_EBP);
+	const bool clean = dyn_flat && !dyn_base && ins.ad32 && ins.index<0 && ins.seg<0 && (ins.base==DRC_REG_ESP || ins.base==DRC_REG_EBP);
 	dyn_linear_read(ea, dst, size, clean);
 }
 
@@ -1059,8 +1068,7 @@ static bool direct_shift(Bitu op,Bitu size,int dst,int count,Bitu left) {
 
 static void direct_push(HostReg val) {
 	const HostReg esp = mir_use(DRC_REG_ESP);
-	IMM_OP(14, HOST_R7, esp, -4);                                       // addi r7,esp,-4
-	direct_write(HOST_R7, val, 4);
+	direct_write(gen_flat_address(HOST_R7, esp, (Bit32u)-4), val, 4);
 	IMM_OP(14, esp, esp, -4);
 	mir_written(DRC_REG_ESP);
 }
@@ -1069,11 +1077,7 @@ static void direct_push(HostReg val) {
 static void direct_all(bool push) {
 	mir_load_all();	// the state after the rare case: everything is loaded again
 	const HostReg esp = HOST_MIR(DRC_REG_ESP);
-	HostReg start = esp;
-	if (push) {
-		start = HOST_R7;
-		IMM_OP(14, start, esp, -32);                                    // addi r7,esp,-32
-	} else ppc_mr(HOST_R7, esp);
+	ppc_mr(HOST_R7, gen_flat_address(HOST_R7, esp, push ? (Bit32u)-32 : 0));
 	gen_host_address(HOST_R7, 32, push);
 	for (int i=7;i>=0;i--) {
 		if (push) gen_guest_store(HOST_MIR(i), 4);
@@ -1189,7 +1193,7 @@ static Bit32u dynrec_copy_words(Bit32u src,Bit32u dst,Bit32u count,Bit32s cycles
 }
 
 static void direct_copy_loop(void) {
-	if (!dyn_flat || !dyn_linear || decode.op_start!=decode.code_start || decode.page.index>4096-13) return;
+	if (!dyn_flat || !dyn_linear || dyn_base || decode.op_start!=decode.code_start || decode.page.index>4096-13) return;
 	Bit8u c[13];
 	for (Bitu i=0;i<13;i++) c[i] = mem_readb(decode.code+i);
 	const Bitu reg = (c[1]>>3)&7;
@@ -1352,7 +1356,7 @@ static int direct_translate(Bitu left) {
 		if (!dyn_flat || size!=4) return 0;
 		direct_accept();
 		const HostReg esp = mir_use(DRC_REG_ESP);
-		dyn_linear_read(esp, HOST_MIR(op&7), 4, true);
+		dyn_linear_read(gen_flat_address(FC_ADDR, esp, 0), HOST_MIR(op&7), 4, !dyn_base);
 		IMM_OP(14, esp, esp, 4);
 		mir_written(DRC_REG_ESP);
 		mir_written((int)(op&7));
@@ -1375,7 +1379,7 @@ static int direct_translate(Bitu left) {
 		if (!dyn_flat || size!=4) return 0;
 		direct_accept();
 		const HostReg ebp = mir_use(DRC_REG_EBP);
-		dyn_linear_read(ebp, FC_OP1, 4, true);
+		dyn_linear_read(gen_flat_address(FC_ADDR, ebp, 0), FC_OP1, 4, !dyn_base);
 		IMM_OP(14, HOST_MIR(DRC_REG_ESP), ebp, 4);
 		ppc_mr(ebp, FC_OP1);
 		mir_written(DRC_REG_ESP);
@@ -1400,7 +1404,7 @@ static int direct_translate(Bitu left) {
 		if (!dyn_flat || size!=4) return 0;
 		direct_accept();
 		const HostReg esp = mir_use(DRC_REG_ESP);
-		dyn_linear_read(esp, HOST_MIR(MIR_EIP), 4, true);
+		dyn_linear_read(gen_flat_address(FC_ADDR, esp, 0), HOST_MIR(MIR_EIP), 4, !dyn_base);
 		IMM_OP(14, esp, esp, 4);
 		mir_written(DRC_REG_ESP);
 		mir_written(MIR_EIP);

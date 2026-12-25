@@ -265,7 +265,7 @@ static void pixel_index(void) {
 
 // r3 pixel, r4 index, r5 temporary, r6 texture, r7 screen, r8 rounds, r9/r10 steps from memory or the TLB
 static void direct_pixel_loop(void) {
-	if (!dyn_flat || !dyn_linear || decode.op_start!=decode.code_start || decode.code!=decode.code_start) return;
+	if (!dyn_flat || !dyn_linear || dyn_base || decode.op_start!=decode.code_start || decode.code!=decode.code_start) return;
 #ifdef __linux__
 	static const bool off = getenv("NOPIXEL")!=0;	// test builds
 	if (off) return;
