@@ -12,6 +12,9 @@
 #include <sys/process.h>
 #include <sys/systime.h>
 #include <sysutil/sysutil.h>
+#include <cell/np/drm.h>
+#include <cell/np/init.h>
+#include <cell/sysmodule.h>
 #include "libretro.h"
 
 SYS_PROCESS_PARAM(1001, 0x100000);
@@ -460,6 +463,24 @@ void save_picture(const uint32_t* pixels, unsigned w, unsigned h, size_t pitch, 
 }
 #endif
 
+// The core cannot be started twice in one process: start the app again.
+static void restart(void) {
+	static const char self[] = "/dev_hdd0/game/PS3DOSBOX/USRDIR/EBOOT.BIN";
+	static uint8_t pool[128 * 1024] __attribute__((aligned(16)));
+	log_line("restart");
+	// The file is signed as an application of the hard disk, which needs its own call.
+	// These calls only come back if they fail.
+	int rc = cellSysmoduleLoadModule(CELL_SYSMODULE_SYSUTIL_NP);
+	log_line("restart: module %08x", (unsigned)rc);
+	rc = sceNpDrmProcessExitSpawn2(NULL, self, NULL, NULL, 0, 0, 1001, SYS_PROCESS_SPAWN_STACK_SIZE_1M);
+	log_line("restart: first try %08x", (unsigned)rc);
+	rc = sceNpInit(sizeof(pool), pool);
+	log_line("restart: init %08x", (unsigned)rc);
+	rc = sceNpDrmProcessExitSpawn2(NULL, self, NULL, NULL, 0, 0, 1001, SYS_PROCESS_SPAWN_STACK_SIZE_1M);
+	log_line("restart: second try %08x", (unsigned)rc);
+	sysProcessExitSpawn2(self, NULL, NULL, NULL, 0, 1001, SYS_PROCESS_SPAWN_STACK_SIZE_1M);
+}
+
 int main(void) {
 	static char path[1024];
 	log_open();
@@ -489,16 +510,12 @@ int main(void) {
 	if (scripted) {
 		remove(DATA_DIR "/test.txt");
 		run_emulator(script.program);
-		quit = true;
+		if (script.restart) rename(DATA_DIR "/again.txt", DATA_DIR "/test.txt");
+		else quit = true;
 	} else if (pick_program(path, sizeof(path), notice)) run_emulator(path);
 #endif
 	video_close();
-	if (!quit) {
-		// The core cannot be started twice in one process: start again.
-		static const char self[] = "/dev_hdd0/game/PS3DOSBOX/USRDIR/EBOOT.BIN";
-		log_line("restart");
-		sysProcessExitSpawn2(self, NULL, NULL, NULL, 0, 1001, SYS_PROCESS_SPAWN_STACK_SIZE_1M);
-	}
+	if (!quit) restart();
 	// skip the static destructors: the emulator thread was not unwound
 	_exit(0);
 }

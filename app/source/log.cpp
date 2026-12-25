@@ -8,6 +8,9 @@ static s32 fd = -1;
 
 void log_open(void) {
 	sysLv2FsMkdir(DATA_DIR, 0777);
+	// the log of the time before stays, also when the app starts itself again
+	sysLv2FsUnlink(DATA_DIR "/ps3-dosbox-before.log");
+	sysLv2FsRename(DATA_DIR "/ps3-dosbox.log", DATA_DIR "/ps3-dosbox-before.log");
 	if (sysLv2FsOpen(DATA_DIR "/ps3-dosbox.log", SYS_O_WRONLY | SYS_O_CREAT | SYS_O_TRUNC, &fd, 0666, NULL, 0)) fd = -1;
 }
 
