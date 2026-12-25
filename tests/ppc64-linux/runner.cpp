@@ -15,6 +15,8 @@
 
 static const char* core_name = "normal";
 static const char* cycles = "20000";
+void VGA_CountFrames(bool on);
+unsigned VGA_CountedFrames(void);
 static bool finished = false;
 static bool verbose = false;
 static Script script;
@@ -239,6 +241,10 @@ int main(int argc, char** argv) {
 		script_frame = frames;
 		if (scripted) script.keys(frames, [](bool down, int key) { if (key_callback) key_callback(down, key, 0, 0); });
 		const char* mark = scripted ? script.mark(frames) : NULL;
+		if (getenv("COUNTFPS")) {
+			VGA_CountFrames(true);
+			if (mark) fprintf(stderr, "frame %d %s: %u pictures of the program\n", frames, mark, VGA_CountedFrames());
+		}
 		if (mark && getenv("PROFILE")) profile(!strcmp(mark, "race"));
 		if (mark) fprintf(stderr, "frame %d %s: %.2f s, hash %08x\n", frames, mark, double(clock() - start) / CLOCKS_PER_SEC,
 			last_frame ? Script::picture_hash((const uint32_t*)last_frame, last_w, last_h, last_pitch) : 0);

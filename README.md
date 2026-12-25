@@ -21,7 +21,7 @@ The older PS3 port, DoPsBox (2011), has only the interpreter and gets slow above
 | Recompiler runs on a real console | 20% | `██████████` 100% |
 | Speed work after console measurements | 15% | `██████████` 100% |
 
-_Last update: 2026-12-25. 0.4.0: the 3D rally race reaches 60.6 to 65.3 game frames per second at its highest graphics settings (full window, high quality) at full speed on a real console._
+_Last update: 2026-12-25. The 3D rally race runs at the limit of the game itself, 50 different pictures per second, at its highest graphics settings and full speed on a real console (0.4.0). New after 0.4.0: L3 shows the frames per second._
 <!-- progress:end -->
 
 ## What is tested
@@ -39,9 +39,10 @@ _Last update: 2026-12-25. 0.4.0: the 3D rally race reaches 60.6 to 65.3 game fra
 | 0.3.0 at fixed 115000 cycles on the console | race about 170 % speed | PROVEN (console) |
 | 0.3.0 with automatic cycles on the console, 640x480, game settings unchanged | race 100 % speed at about 164000 cycles, menus 94 % | PROVEN (console) |
 | The same: finished game frames per second | about 29 to 36, depending on the scene. The 39 given earlier counted half-drawn pictures | INFERRED from the cycles |
-| Before 0.4.0, with the new instruction order: finished game frames per second in five parts of a race (about 38 s), automatic cycles, 640x480, the settings the game starts with (smallest window, low quality, cockpit) | 62.7 to 67.7 at 100 % speed | PROVEN (console) |
+| Before 0.4.0, with the new instruction order: runs of the drawing loop per second in five parts of a race (about 38 s), automatic cycles, 640x480, the settings the game starts with (smallest window, low quality, cockpit) | 62.7 to 67.7 at 100 % speed | PROVEN (console) |
 | The same build at the highest settings (full window, high quality, all effects, camera behind the car) | 53.8 to 57.5 at 100 % speed | PROVEN (console) |
 | 0.4.0 at the highest settings, with the loops for textured pixels: four parts of a race (about 32 s, slow driving on an open road) | 60.6 to 65.3 at 100 % speed, about 408000 to 416000 cycles | PROVEN (console) |
+| Different pictures per second in the same race, counted by the app (L3) | 50.0: the game makes no more than 50, faster runs of its loop draw the same picture again | PROVEN (console) |
 | Sound, keyboard and mouse | not checked by a person | UNKNOWN |
 
 ## Install
@@ -66,7 +67,7 @@ File list: Cross opens, Circle goes back, L1/R1 page, Square changes the CPU cor
 | Start | Esc | Esc |
 | Select | on-screen keyboard | on-screen keyboard |
 
-R3 changes the mode, L3 shows the speed, L3+R3 together go back to the file list. A USB keyboard and mouse work as well.
+R3 changes the mode, L3 shows the frames per second, pressed again also the speed of the CPU, a third time nothing; L3+R3 together go back to the file list. A USB keyboard and mouse work as well.
 
 ## CPU core and cycles
 

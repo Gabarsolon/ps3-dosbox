@@ -30,6 +30,11 @@ static bool pending;
 static int clear_frames;
 static unsigned last_width, last_height;
 static float last_aspect;
+static int last_source;
+
+// Text over the picture: the RSX copies it, so an SPE can still draw the picture.
+enum { TEXT_WIDTH = 512, TEXT_CHARS = TEXT_WIDTH / 8 };
+static struct { char text[TEXT_CHARS + 1]; uint32_t* pixels[2]; uint32_t offset[2]; bool stale[2]; } overlay[TEXT_LINES];
 
 bool video_init(void) {
 	void* host = memalign(1024 * 1024, HOST_SIZE);
@@ -63,6 +68,10 @@ bool video_init(void) {
 			return false;
 		}
 		memset(screen[i], 0, screen_width * screen_height * 4);
+		for (auto& line : overlay) {
+			line.pixels[i] = (uint32_t*)rsxMemalign(64, TEXT_WIDTH * 8 * 4);
+			if (!line.pixels[i] || cellGcmAddressToOffset(line.pixels[i], &line.offset[i])) line.pixels[i] = NULL;
+		}
 	}
 	cellGcmResetFlipStatus();
 	return true;
@@ -106,9 +115,50 @@ static void check_size(unsigned width, unsigned height, float aspect) {
 	}
 }
 
-// Scales source[back] to the screen and shows it. label: the RSX waits until
+void video_text(int which, const char* text) {
+	auto& line = overlay[which];
+	if (!text) text = "";
+	if (!strncmp(line.text, text, TEXT_CHARS)) return;
+	const size_t before = strlen(line.text);
+	snprintf(line.text, sizeof(line.text), "%s", text);
+	if (strlen(line.text) < before) clear_frames = 2;	// it may have been over the black border
+	line.stale[0] = line.stale[1] = true;
+}
+
+static void add_text(gcmContextData* context, gcmTransferSurface* surface) {
+	const unsigned size = screen_height < 720 ? 2 : screen_height / 360;
+	for (int i = 0; i < TEXT_LINES; i++) {
+		auto& line = overlay[i];
+		if (!line.text[0] || !line.pixels[back]) continue;
+		if (line.stale[back]) draw_text(line.pixels[back], TEXT_WIDTH, 8, TEXT_WIDTH * 4, 0, 0, line.text, 0xFFFFFF, 0x000060);
+		line.stale[back] = false;
+		gcmTransferScale scale;
+		memset(&scale, 0, sizeof(scale));
+		const unsigned x = (screen_width * 7 / 200) & ~1u, y = i == TEXT_TOP ? screen_height / 20 : screen_height * 19 / 20 - 8 * size;
+		unsigned width = strlen(line.text) * 8;
+		while (x + width * size > screen_width) width -= 8;
+		scale.conversion = GCM_TRANSFER_CONVERSION_TRUNCATE;
+		scale.format = GCM_TRANSFER_SCALE_FORMAT_X8R8G8B8;
+		scale.operation = GCM_TRANSFER_OPERATION_SRCCOPY;
+		scale.origin = GCM_TRANSFER_ORIGIN_CORNER;
+		scale.interp = GCM_TRANSFER_INTERPOLATOR_NEAREST;
+		scale.clipX = scale.outX = x;
+		scale.clipY = scale.outY = y;
+		scale.clipW = scale.outW = width * size;
+		scale.clipH = scale.outH = 8 * size;
+		scale.ratioX = scale.ratioY = rsxGetFixedSint32(1.f / size);
+		scale.inW = TEXT_WIDTH;
+		scale.inH = 8;
+		scale.pitch = TEXT_WIDTH * 4;
+		scale.offset = line.offset[back];
+		__asm__ volatile("sync" : : : "memory");
+		rsxSetTransferScaleSurface(context, &scale, surface);
+	}
+}
+
+// Scales source[from] to the screen and shows it. label: the RSX waits until
 // the SPE has written this number (0: the picture is already complete).
-static void scale_and_flip(unsigned width, unsigned height, float aspect, uint32_t label) {
+static void scale_and_flip(int from, unsigned width, unsigned height, float aspect, uint32_t label) {
 	// largest picture with the wanted shape; pixels are not square in SD modes
 	if (aspect < 0.5f || aspect > 3.f) aspect = 4.f / 3.f;
 	float shape = (wide ? 16.f / 9.f : 4.f / 3.f);
@@ -134,7 +184,8 @@ static void scale_and_flip(unsigned width, unsigned height, float aspect, uint32
 	scale.inW = width;
 	scale.inH = height;
 	scale.pitch = width * 4;
-	scale.offset = source_offset[back];
+	scale.offset = source_offset[from];
+	last_source = from;
 	surface.format = GCM_TRANSFER_SURFACE_FORMAT_A8R8G8B8;
 	surface.pitch = screen_width * 4;
 	surface.offset = screen_offset[back];
@@ -143,6 +194,7 @@ static void scale_and_flip(unsigned width, unsigned height, float aspect, uint32
 	if (label) rsxSetWaitLabel(context, DRAW_LABEL, label);
 	rsxSetTransferScaleMode(context, GCM_TRANSFER_LOCAL_TO_LOCAL, GCM_TRANSFER_SURFACE);
 	rsxSetTransferScaleSurface(context, &scale, &surface);
+	add_text(context, &surface);
 	cellGcmResetFlipStatus();
 	if (cellGcmSetFlip(CELL_GCM_CURRENT, back) != 0) return;
 	cellGcmFlush(CELL_GCM_CURRENT);
@@ -152,16 +204,20 @@ static void scale_and_flip(unsigned width, unsigned height, float aspect, uint32
 }
 
 void video_present(const uint32_t* pixels, unsigned width, unsigned height, size_t pitch, float aspect,
-		const char* status, bool wait) {
+		bool wait) {
 	if (!pixels || !width || !height || width > MAX_WIDTH || height > MAX_HEIGHT) return;
 	if (!screen_ready(wait)) return;
 	check_size(width, height, aspect);
 	uint32_t* to = source[back];
 	for (unsigned y = 0; y < height; y++)
 		memcpy(to + y * width, (const char*)pixels + y * pitch, width * 4);
-	if (status && *status) draw_text(to, width, height, width * 4, 0, height - 8, status, 0xFFFFFF, 0x000060);
+	scale_and_flip(back, width, height, aspect, 0);
+}
 
-	scale_and_flip(width, height, aspect, 0);
+void video_repeat(void) {
+	if (!last_width || !screen_ready(false)) return;
+	check_size(last_width, last_height, last_aspect);
+	scale_and_flip(last_source, last_width, last_height, last_aspect, 0);
 }
 
 /*
@@ -220,7 +276,7 @@ bool video_draw_indexed(const uint8_t* const* lines, unsigned width, unsigned he
 	job.twice = twice;
 	__asm__ volatile("sync" : : : "memory");
 	if (sysSpuThreadWriteSignal(spe_thread, 0, DRAW_SIGNAL_JOB)) { spe_ready = false; return false; }
-	scale_and_flip(width << twice, height, aspect, job.number);
+	scale_and_flip(back, width << twice, height, aspect, job.number);
 	return true;
 }
 

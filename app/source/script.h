@@ -19,6 +19,7 @@ struct Script {
 	struct Event { char kind; int frame, length, key; char name[24]; } events[256];
 	int count;
 	uint32_t hash;		// over all pictures
+	int show;			// "show 1" or "show 2": like L3 on the pad; 3: L3 every two seconds
 	unsigned watch;		// address of code that the game runs once per picture
 
 	bool load(const char* file) {
@@ -37,7 +38,7 @@ struct Script {
 			memset(&e, 0, sizeof(e));
 			if (sscanf(line, "core %15s", core) == 1 || sscanf(line, "cycles %15s", cycles) == 1 ||
 				sscanf(line, "sound %15s", sound) == 1 || sscanf(line, "frames %d", &frames) == 1 ||
-				sscanf(line, "watch %x", &watch) == 1 || sscanf(line, "program %511[^\n]", program) == 1) continue;
+				sscanf(line, "watch %x", &watch) == 1 || sscanf(line, "show %d", &show) == 1 || sscanf(line, "program %511[^\n]", program) == 1) continue;
 			if (sscanf(line, "key %d %d", &e.frame, &e.key) == 2) { e.kind = 'k'; e.length = 6; }
 			else if (sscanf(line, "hold %d %d %d", &e.frame, &e.length, &e.key) == 3) e.kind = 'k';
 			else if (sscanf(line, "picture %d", &e.frame) == 1) e.kind = 'p';

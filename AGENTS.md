@@ -25,7 +25,7 @@ Goal: DOS games on the PS3 at a good speed, with the recompiler. Owner: Gabarsol
 - Read a function's address through `ppc_code32()`: the compiler otherwise drops functions that only generated code calls.
 - PS3DK's `sys/stat.h` removes `st_mtime` and friends; `core/libretro/ps3_compat.h` brings them back.
 - Many x86 flags are undefined after some instructions. The test generator hides those; a new difference in flags only may be one of them.
-- Frame rate: count runs of the game's own drawing loop (`watch <address>` in a test script). New pictures on the screen are not frames: a game that draws straight to the screen shows half-drawn ones.
+- Frame rate: use "pictures/s" of the test scripts (`VGA_CountedFrames()`, also behind L3). Runs of the game's drawing loop (`watch <address>`) also count pictures that are drawn again unchanged; "changes/s" also counts half-drawn ones. A frame of the PC test runner is shorter than 1/60 s, so take rates from the console.
 - The rally game starts with the smallest window and low quality. Measure at the highest settings too (Game Options, Visual Display).
 - A program's own address differs between emulators, so a test must not save it. Test runs at the same time need separate folders for the files the game writes.
 - RPCS3 needs the text segment marked writable in the ELF file. Programs that change their own code give wrong results there.

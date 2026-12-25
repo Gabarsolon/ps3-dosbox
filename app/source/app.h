@@ -21,7 +21,12 @@ bool video_init(void);
 // shows a picture, scaled to the given aspect ratio; skipped if the previous
 // one is still waiting for the screen, unless wait is set
 void video_present(const uint32_t* pixels, unsigned width, unsigned height, size_t pitch, float aspect,
-	const char* status, bool wait);
+	bool wait);
+// lines of text over the game's pictures; NULL or "": none
+enum { TEXT_TOP, TEXT_BOTTOM, TEXT_LINES };
+void video_text(int line, const char* text);
+// the last picture again, if only the text is new
+void video_repeat(void);
 // the same for a picture with a palette, drawn by an SPE; false if that is not possible
 bool video_draw_init(void);
 bool video_draw_indexed(const uint8_t* const* lines, unsigned width, unsigned height, bool twice,

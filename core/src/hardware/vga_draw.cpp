@@ -26,6 +26,78 @@
 #include "../gui/render_scalers.h"
 #include "vga.h"
 #include "pic.h"
+#include "timer.h"
+
+/*
+	Counts the different pictures that a program makes, for the front end. How
+	often the screen changes at 60 looks a second is something else: a program
+	that draws straight to the screen shows half a picture at times. So this looks
+	every emulated millisecond
+
+	- whether the start of the screen moved: programs with two or more pages,
+	- at some rows of the visible memory. One picture changes a row once, or
+	  several times shortly after each other.
+
+	A program that draws the same picture again is not counted.
+*/
+enum { FPS_ROWS = 8, FPS_COLUMNS = 32, FPS_GAP = 3 };
+static struct {
+	bool on;
+	Bitu address;		// of the first line of the visible picture
+	Bitu start;
+	unsigned now,flips;
+	Bit32u last[FPS_ROWS][FPS_COLUMNS];
+	unsigned changes[FPS_ROWS],when[FPS_ROWS];
+} fps;
+
+static void VGA_LookForFrames(void) {
+	fps.now++;
+	if (fps.start!=vga.config.display_start) {
+		fps.start=vga.config.display_start;
+		fps.flips++;
+	}
+	if (vga.mode==M_TEXT || vga.mode==M_HERC_TEXT || vga.mode==M_TANDY_TEXT || !vga.draw.linear_base) return;
+	const Bitu rows=vga.draw.lines_total/(vga.draw.address_line_total ? vga.draw.address_line_total : 1);
+	const Bitu width=vga.draw.line_length<vga.draw.address_add ? vga.draw.line_length : vga.draw.address_add;
+	for (Bitu r=0;r<FPS_ROWS;r++) {
+		const Bitu line=fps.address+(r*2+1)*rows/(FPS_ROWS*2)*vga.draw.address_add;
+		Bit32u changed=0;
+		for (Bitu i=0;i<FPS_COLUMNS;i++) {
+			Bit32u now;
+			memcpy(&now,vga.draw.linear_base+((line+i*width/FPS_COLUMNS)&vga.draw.linear_mask&~(Bitu)3),4);
+			changed|=now^fps.last[r][i];
+			fps.last[r][i]=now;
+		}
+		if (changed && fps.now-fps.when[r]>=FPS_GAP) {
+			fps.when[r]=fps.now;
+			fps.changes[r]++;
+		}
+	}
+}
+
+void VGA_CountFrames(bool on) {
+	if (on==fps.on) return;
+	fps.on=on;
+	if (on) TIMER_AddTickHandler(VGA_LookForFrames);
+	else TIMER_DelTickHandler(VGA_LookForFrames);
+}
+
+// pictures since the last call
+unsigned VGA_CountedFrames(void) {
+	// the second largest number: one row may lie where something is drawn twice
+	unsigned most=0,second=0;
+	for (Bitu r=0;r<FPS_ROWS;r++) {
+		const unsigned n=fps.changes[r];
+		if (n>most) {
+			second=most;
+			most=n;
+		} else if (n>second) second=n;
+		fps.changes[r]=0;
+	}
+	const unsigned flips=fps.flips;
+	fps.flips=0;
+	return flips>2 && flips*2>=second ? flips : second;
+}
 
 //#undef C_DEBUG
 //#define C_DEBUG 1
@@ -937,6 +1009,8 @@ static void VGA_VerticalTimer(Bitu /*val*/) {
 		draw_skip = (float)(vga.draw.delay.htotal * vga.draw.vblank_skip);
 		vga.draw.address += vga.draw.address_add * (vga.draw.vblank_skip/(vga.draw.address_line_total));
 	}
+
+	fps.address = vga.draw.address;
 
 	// add the draw event
 	switch (vga.draw.mode) {

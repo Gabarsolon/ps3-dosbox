@@ -6,7 +6,7 @@ This is still a pre-release: sound, controls and most games need testing by peop
 
 ## ⚡ New since 0.3.0
 
-- **60 frames per second in Network Q RAC Rally.** A race at 640x480 with the highest graphics settings of the game (full window, high quality, all effects, camera behind the car) gets 60.6 to 65.3 finished game frames per second at full speed. With the small window and low quality that the game starts with, a build shortly before this one got 62.7 to 67.7; 0.3.0 got about 29 to 36 there.
+- **Network Q RAC Rally runs at its full frame rate.** A race at 640x480 with the highest graphics settings of the game (full window, high quality, all effects, camera behind the car) shows 50 different pictures per second at full speed. That is the limit of the game itself. 0.3.0 got about 29 to 36, with the small window and low quality that the game starts with. (An earlier version of these notes said 60. That number was wrong: the game draws up to 65 times per second then, but some of these pictures are the same as the one before.)
 - The recompiler puts the instructions of a block into an order that suits the PS3's CPU.
 - Short loops for textured pixels and for copying memory.
 - Faster flags and jumps.
@@ -30,7 +30,7 @@ Controls and settings are in the [README](https://github.com/Gabarsolon/ps3-dosb
 
 ## ❓ Not tested
 
-- Busier parts of a race and faster driving may drop below 60. The menus of the rally game run at about 94 % speed.
+- Busier parts of a race and faster driving may drop below 50. The menus of the rally game run at about 94 % speed.
 - Sound, controller, USB keyboard and mouse have not been checked systematically.
 - Other games on a console, other console models, HEN.
 

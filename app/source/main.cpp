@@ -23,8 +23,10 @@ extern int32_t CPU_CycleMax;
 static bool quit, leave, finished;
 static bool jit_ok;
 static bool joystick_mode;
-static bool show_status;
-static char status[128];
+static int show_status;			// 0: nothing, 1: frames per second, 2: and the speed of the CPU
+static char status[128], frame_rate[16];
+static bool rate_known;			// frame_rate is for a whole second
+static bool presented;			// this time there was a picture
 static const char* message = "";
 static uint64_t message_until;
 static float aspect = 4.f / 3.f;
@@ -142,9 +144,14 @@ static bool environment(unsigned command, void* data) {
 
 static void video_refresh(const void* data, unsigned width, unsigned height, size_t pitch) {
 	if (data) { frame = (const uint32_t*)data; frame_width = width; frame_height = height; frame_pitch = pitch; }
-	const char* text = sysGetSystemTime() < message_until ? message : show_status ? status : NULL;
 	const uint64_t start = sysGetSystemTime();
-	if (data || text) video_present(frame, frame_width, frame_height, frame_pitch, aspect, text, false);
+	const bool text = start < message_until || show_status;
+	if (data) video_present(frame, frame_width, frame_height, frame_pitch, aspect, false);
+	else if (text && !presented) video_repeat();
+	presented = false;
+	// for the next picture
+	video_text(TEXT_TOP, show_status ? frame_rate : NULL);
+	video_text(TEXT_BOTTOM, start < message_until ? message : show_status > 1 ? status : NULL);
 	video_time += sysGetSystemTime() - start;
 }
 
@@ -155,7 +162,7 @@ static bool spe_drawing;
 static struct { const uint8_t* lines[768]; unsigned width, height; const uint32_t* palette; } drawn;
 static int new_pictures;	// of the game, only counted while a test runs
 static bool draw_wanted(void) {
-	const bool wanted = spe_drawing && !show_status && !VKBD_Visible() && sysGetSystemTime() >= message_until;
+	const bool wanted = spe_drawing && !VKBD_Visible();
 	if (!wanted) drawn.height = 0;
 	return wanted;
 }
@@ -164,6 +171,7 @@ static bool draw_picture(const uint8_t* const* lines, unsigned width, unsigned h
 	const bool ok = video_draw_indexed(lines, width, height, twice, palette, aspect);
 	video_time += sysGetSystemTime() - start;
 	if (!ok) spe_drawing = false;
+	presented = ok;
 	if (scripted) {
 		memcpy(drawn.lines, lines, height * sizeof(*lines));
 		drawn.width = width;
@@ -198,6 +206,15 @@ static void send_key(bool down, unsigned key) {
 	if (key_callback) key_callback(down, key, 0, 0);
 }
 
+void VGA_CountFrames(bool on);
+unsigned VGA_CountedFrames(void);
+static void set_status(int level) {
+	show_status = level;
+	rate_known = false;
+	snprintf(frame_rate, sizeof(frame_rate), " -- fps");
+	VGA_CountFrames(level != 0);
+}
+
 static void show_message(const char* text) {
 	message = text;
 	message_until = sysGetSystemTime() + 2000000;
@@ -224,7 +241,7 @@ static void poll_input(void) {
 		joystick_mode = !joystick_mode;
 		show_message(joystick_mode ? "Pad: joystick" : "Pad: mouse and keys");
 	}
-	if (pressed & PAD_L3) show_status = !show_status;
+	if (pressed & PAD_L3) set_status((show_status + 1) % 3);
 
 	const bool as_keys = !VKBD_Visible();
 	for (auto& k : keys) {
@@ -307,6 +324,9 @@ extern uint32_t drc_watch, drc_watch_count;
 extern double ps3_cycles;
 static void run_script(void) {
 	drc_watch = script.watch;
+	VGA_CountFrames(true);
+	set_status(script.show % 3);
+	if (!script.show) VGA_CountFrames(script.watch != 0);
 #ifdef BLOCKTIME
 	drc_block_log = fopen(DATA_DIR "/blocks.txt", "w");
 	if (drc_block_log) setvbuf(drc_block_log, NULL, _IOFBF, 1 << 20);
@@ -321,12 +341,14 @@ static void run_script(void) {
 		const char* mark = n == script.frames ? "end" : script.mark(n);
 		if (mark && n) {
 			const uint64_t now = sysGetSystemTime();
-			const double all = now - start;
+			const double all = now - start, pictures = VGA_CountedFrames() / all * 1e6;
 			log_line("test %s: frames %d-%d, %.2f s, %.1f%% speed, slowest frame %.1f ms, cpu %.1f%%, picture %.1f%%, "
-				"drawing %.1f%%, mixing %.1f%%, %.0f cycles/ms, %.1f changes/s, %.1f runs/s of the watched code, hash %08x", mark, first, n, all / 1e6, (n - first) / 60. / all * 1e8, slowest / 1000.,
+				"drawing %.1f%%, mixing %.1f%%, %.0f cycles/ms, %.1f changes/s, %.1f runs/s of the watched code, %.1f pictures/s, hash %08x", mark, first, n, all / 1e6, (n - first) / 60. / all * 1e8, slowest / 1000.,
 				(ps3_time_cpu - cpu0) / ticks / all * 100, video_time / all * 100, (ps3_time_draw - draw0) / ticks / all * 100,
 				(ps3_time_mix - mix0) / ticks / all * 100, (ps3_cycles - cycles) / ((n - first) * 1000 / 60.),
-				new_pictures / all * 1e6, drc_watch_count / all * 1e6, picture_hash());
+				new_pictures / all * 1e6, drc_watch_count / all * 1e6, pictures, picture_hash());
+			if (show_status) snprintf(frame_rate, sizeof(frame_rate), "%3.0f fps", pictures);
+			snprintf(status, sizeof(status), "%s, %.0f cycles/ms", mark, (ps3_cycles - cycles) / ((n - first) * 1000 / 60.));
 			first = n;
 			start = sysGetSystemTime();
 			slowest = video_time = 0;
@@ -340,6 +362,7 @@ static void run_script(void) {
 		if (mark && !strcmp(mark, "race")) block_times(true);
 		if (mark && !strcmp(mark, "raceend")) block_times(false);
 #endif
+		if (script.show == 3 && n % 120 == 0) set_status(n / 120 % 3);
 		script_frame = n;
 		script.keys(n, [](bool down, int key) { send_key(down, key); });
 		const uint64_t before = sysGetSystemTime();
@@ -387,6 +410,11 @@ static void run_emulator(const char* path) {
 		if (now - since >= 1000000) {
 			snprintf(status, sizeof(status), "%s core, %d cycles/ms, %u%% speed", option("dosbox_svn_cpu_core"),
 				(int)CPU_CycleMax, (unsigned)(frames * 100000000ull / 60 / (now - since)));
+			if (show_status) {
+				const unsigned pictures = VGA_CountedFrames();
+				if (rate_known) snprintf(frame_rate, sizeof(frame_rate), "%3u fps", (unsigned)((pictures * 1000000ull + 500000) / (now - since)));
+				rate_known = true;
+			}
 			if (++seconds % 10 == 1) log_line("%s", status);
 			frames = 0;
 			since = now;

@@ -127,8 +127,8 @@ bool pick_program(char* result, size_t size, const char* notice) {
 			core_names[settings.core], cycle_names[settings.cycles], sound_names[settings.sound]);
 		draw_text(canvas, WIDTH, HEIGHT, pitch, 16, 352, line, 0x80FF80, 0x101030);
 		draw_text(canvas, WIDTH, HEIGHT, pitch, 16, 366, "Cross: start / open   Circle: back   Start: DOS prompt in this folder", 0xC0C0C0, 0x101030);
-		draw_text(canvas, WIDTH, HEIGHT, pitch, 16, 380, "In DOS: R3 pad mode, Select keyboard, L3 speed display, L3+R3 back here", 0xC0C0C0, 0x101030);
-		video_present(canvas, WIDTH, HEIGHT, pitch, 4.f / 3.f, NULL, true);
+		draw_text(canvas, WIDTH, HEIGHT, pitch, 16, 380, "In DOS: R3 pad mode, Select keyboard, L3 frames per second, L3+R3 back here", 0xC0C0C0, 0x101030);
+		video_present(canvas, WIDTH, HEIGHT, pitch, 4.f / 3.f, true);
 #ifdef AUTOTEST
 		extern void save_picture(const uint32_t* pixels, unsigned w, unsigned h, size_t pitch, const char* name);
 		if (folder.empty()) {
