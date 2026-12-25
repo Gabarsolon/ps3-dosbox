@@ -16,7 +16,7 @@ Goal: DOS games on the PS3 at a good speed, with the recompiler. Owner: Gabarsol
 ## Work flow
 
 1. Change the backend or the core.
-2. Build and run the recompiler tests (`docs/BUILDING.md`), with seeds that were not used before (1 to 422 are used). For changes in the backend also run some programs in RPCS3.
+2. Build and run the recompiler tests (`docs/BUILDING.md`), with seeds that were not used before (1 to 434 are used). For changes in the backend also run some programs in RPCS3.
 3. Build the package with `tools/build_ps3_app.py`.
 4. After a milestone: `python -I tools/update_progress.py --note "..." --set "<stage>=<percent>"`.
 
@@ -25,4 +25,6 @@ Goal: DOS games on the PS3 at a good speed, with the recompiler. Owner: Gabarsol
 - Read a function's address through `ppc_code32()`: the compiler otherwise drops functions that only generated code calls.
 - PS3DK's `sys/stat.h` removes `st_mtime` and friends; `core/libretro/ps3_compat.h` brings them back.
 - Many x86 flags are undefined after some instructions. The test generator hides those; a new difference in flags only may be one of them.
+- Frame rate: count runs of the game's own drawing loop (`watch <address>` in a test script). New pictures on the screen are not frames: a game that draws straight to the screen shows half-drawn ones.
+- RPCS3 needs the text segment marked writable in the ELF file. Programs that change their own code give wrong results there.
 - An SPE program ends with `sys_spu_thread_exit()`. Returning from `main()` hangs the app at its end. After a run in RPCS3 look for `fatal` in its log and check that the process finished.

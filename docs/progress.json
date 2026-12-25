@@ -1,6 +1,6 @@
 {
   "updated": "2026-12-25",
-  "note": "0.3.0 on a real console: the 3D rally race runs at full speed with about 164000 cycles, 0.2.0 reached about 74000. Work on 60 frames per second goes on.",
+  "note": "The 3D rally race reaches 62.7 to 67.7 game frames per second at full speed on a real console, with about 300000 cycles. 0.3.0 reached about 29 to 36. Not released yet.",
   "stages": [
     {
       "name": "64-bit PowerPC recompiler, tested against the interpreter",

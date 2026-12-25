@@ -23,10 +23,12 @@ DOSBox's `dynrec` core turns blocks of x86 code into calls and short instruction
 | r22 / r23 | eip / remaining cycles |
 | r24 / r25 / r26 | operands and result of the last instruction that set flags |
 | r27 | host address of the guest memory at 1 MB |
-| r28 | type of the flags in r24 to r26; 0 = the flags are in memory |
+| r28 | type of the flags in r24 to r26; 0 = the flags are in memory. Layout: see below |
 | r29 | address of the current memory operand |
 | r30 | size of the memory that can be read without the page table; 0 while paging is on or A20 is off |
 | r31 | x86 registers; the segment registers are reached from here too |
+
+r28: bits 0-7 the type; bits 8-13 the type of a later inc or dec, which keeps the carry (its result is in r26); bit 14 the overflow flag if bit 15 is set; bit 16 the carry that adc or sbb used; bit 17 the carry flag if bit 19 is set. Shifts, rotates, bit tests and multiplications use the last two pairs. `dynrec_store_flags()` turns all this into DOSBox's lazy flags.
 
 ## What makes the code fast
 
@@ -36,15 +38,31 @@ DOSBox's `dynrec` core turns blocks of x86 code into calls and short instruction
 - Programs of DOS extenders use segments that start at address 0. Their blocks are marked as flat: no segment base is added, and reads above 1 MB skip the page table. An instruction that loads DS or SS ends such a block, and the core translates again when the segments are different.
 - Other memory accesses, push and pop use the page table directly. Only pages with a handler and accesses across a page end call a function; that code is outside the main path.
 - The examined bytes behind a block count as part of the block, so changing them discards it.
+- A conditional jump at the start of a block does not know the flags. The translator looks at the type that is there at that moment, compares for this type and checks it first; other types take the decoder's way.
+- A loop that copies words one by one (`mov reg,[esi]`, `mov [edi],reg`) runs as one C function for all but the last word.
 - Blocks jump to each other directly. `PatchLink()` changes the jump when a link is made or removed. RET and indirect jumps in flat programs find the next block in a small table.
 
 In the rally game this takes about 4.4 PowerPC instructions per DOS instruction (counted in qemu before the last additions).
 
 SETcc no longer leaves the generated code, so interrupts come at slightly different times than in 0.2.0. Pictures of a test run can therefore differ from that version. With the old timing imitated, all compared pictures were the same.
 
+## Order of the instructions
+
+The PPE starts instructions strictly in order, up to two per cycle. A simple result is ready after 2 cycles, a loaded value after 5, and reading a value that was just stored costs about 50. `ppc64be_sched.h` goes over each finished block of a flat program and, for every stretch without jumps:
+
+- folds known addresses: such reads need no check, and writes to one page share the page table lookup;
+- uses a value that was just stored to a known address instead of loading it;
+- drops results that nobody uses;
+- gives temporary values other registers and orders everything by the longest way to the end;
+- loads before the address check is finished. The address is cut to the size of the guest memory first, and the memory is allocated large enough, so this load is always valid.
+
+The guest registers are not exact at each memory access then. That is safe because these blocks run only without paging, where no access raises an exception. The code for rare cases saves the temporary registers it needs. If there are not enough registers, the stretch is tried again with less sharing, then in the old order, and else stays as it was (about 3 % of the executed code in the rally game).
+
+The rally game at fixed 160000 cycles took 63 % of the PPE time without this pass and 45 % with it (PROVEN, console).
+
 ## Automatic cycles
 
-DOSBox's own control cuts the cycles to a third after every delay of 15 ms, which happens all the time on this console. The PS3 version measures the time per emulated cycle and the time for everything else and aims at 93 % of the available time (`core/src/dosbox.cpp`).
+DOSBox's own control cuts the cycles to a third after every delay of 15 ms, which happens all the time on this console. The PS3 version measures the time per emulated cycle and the time for everything else and aims at 97 % of the available time (`core/src/dosbox.cpp`).
 
 ## Drawing on an SPE
 
