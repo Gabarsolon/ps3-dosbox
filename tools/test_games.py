@@ -6,7 +6,8 @@
 The games have to be on the console already, in <root>/<folder line of the script>.
 The console must be at the XMB with nothing open. A capture card gives a sheet of
 pictures and the sound level of each run; before every start the TV picture is
-compared with the one from the beginning, and the tool stops if it looks different
+compared with the one from the beginning and those in --xmb (pictures of the idle XMB
+that somebody has looked at), and the tool stops if it looks different
 (a message of the console must never be confirmed by accident, see AGENTS.md).
 """
 import argparse, re, subprocess, sys, time
@@ -38,29 +39,45 @@ def same_xmb(a, b):
     a, b = xmb_icons(a), xmb_icons(b)
     return sum(abs(x - y) < 40 for x, y in zip(a, b)) / len(a)
 
+def play(host, safe):
+    """webMAN sometimes only moves the cursor to the app; then try again"""
+    for _ in range(3):
+        safe()
+        bench.http(host, "/play.ps3?PS3DOSBOX", 30)
+        begin = time.time()
+        while time.time() - begin < 25:
+            time.sleep(1)
+            try:
+                if not bench.idle(host): return
+            except Exception: pass  # no answer while the app starts
+    sys.exit("the app does not start, look at the TV")
+
 def main():
     a = argparse.ArgumentParser()
     a.add_argument("--host", required=True); a.add_argument("--root", default="/dev_hdd0/ROMS")
     a.add_argument("--out", type=Path, default=Path("local_only/games_ps3")); a.add_argument("--cycles")
-    a.add_argument("--record", type=int, default=50, help="seconds of TV picture per game"); a.add_argument("names", nargs="*")
+    a.add_argument("--record", type=int, default=75, help="seconds of TV picture per game"); a.add_argument("--xmb", type=Path); a.add_argument("names", nargs="*")
     a = a.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     if not bench.idle(a.host): sys.exit("the console is not at the XMB")
-    first = tv(a.out / "xmb.png")
+    good = [tv(a.out / "xmb.png")] + [Image.open(p).convert("L") for p in (sorted(a.xmb.glob("*.png")) if a.xmb else [])]
     for name in a.names or sorted(p.stem for p in GAMES.glob("*.txt")):
         text = (GAMES / f"{name}.txt").read_text()
         folder, program = (re.search(rf"^{k} (.+)$", text, re.M)[1] for k in ("folder", "program"))
         keep = [l for l in text.splitlines() if not l.startswith(("#", "dir ", "folder ", "program ", "picture "))]
         if a.cycles: keep = [f"cycles {a.cycles}" if l.startswith("cycles ") else l for l in keep]
         script = "\n".join(keep + ["show 1", f"program {a.root}/{folder}/{program}"]) + "\n"
-        like = same_xmb(first, tv(a.out / "before.png"))
-        if like < .85 or not bench.idle(a.host): sys.exit(f"stopped before {name}: the TV shows something else ({like:.0%}), see {a.out / 'before.png'}")
+        def safe():
+            now = tv(a.out / "before.png")
+            like = max(same_xmb(g, now) for g in good)
+            if like < .85 or not bench.idle(a.host): sys.exit(f"stopped before {name}: the TV shows something else ({like:.0%}), see {a.out / 'before.png'}")
+        safe()
         with bench.Ftp(a.host) as c:
             try: c.f.delete(bench.LOG)
             except bench.ftplib.Error: pass
             c.put(bench.DATA + "/test.txt", script.encode())
         begin = time.time()
-        bench.http(a.host, "/play.ps3?PS3DOSBOX", 30)
+        play(a.host, safe)
         sheet = a.out / f"{name}.png"
         log = ffmpeg("-f", "dshow", "-rtbufsize", "300M", "-i", f"video={VIDEO}", "-f", "dshow", "-i", f"audio={AUDIO}", "-t", a.record,
                      "-map", "0:v", "-vf", f"fps=12/{a.record},scale=480:270,tile=4x3", "-frames:v", 1, sheet,

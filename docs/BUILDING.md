@@ -36,7 +36,7 @@ Whole games: `build/ppc64/runner script file.txt dynamic outdir` plays a script 
 
 `python tools/ps3_bench.py --host <console> [--eboot EBOOT.BIN] script.txt` needs webMAN MOD and the installed app, with the console idle at the XMB. It starts the app with the script and prints speed, slowest frame and the share of CPU, drawing and sound at each `mark`.
 
-`python tools/test_games.py --host <console>` plays all scripts of `tests/games` on the console, one after the other and without help. The games have to be in `/dev_hdd0/ROMS/<folder>`, and a capture card has to show the console: the tool saves a sheet of pictures per game, measures the sound level, and stops if the TV shows anything but the XMB of the beginning before a start.
+`python tools/test_games.py --host <console>` plays all scripts of `tests/games` on the console, one after the other and without help. The games have to be in `/dev_hdd0/ROMS/<folder>`, and a capture card has to show the console: the tool saves a sheet of pictures per game, measures the sound level, and stops if the TV shows anything but the XMB of the beginning before a start. `--cycles max` lets the app choose the speed, like it does in normal use; the scripts have fixed cycles, so a slow result there can also mean that the script asks for too much.
 
 
 ## Application in RPCS3
