@@ -42,10 +42,30 @@ Bitu GFX_SetSize(Bitu width,Bitu height,Bitu flags,double scalex,double scaley,G
     return GFX_GetBestMode(0);
 }
 
+#ifdef PS3_CORE
+/*
+    The PS3 needs a good part of a frame to draw a picture completely and to
+    hand it to the RSX. So a new picture does not cause a complete redraw:
+    DOSBox draws the lines that changed into the back buffer, and those are
+    copied to the front buffer. Nothing changed: RetroArch shows the old picture.
+*/
+static bool updating;   // lines were drawn since the last call of GFX_EndUpdate
+static bool copy_all;   // an update was broken off: which lines it drew is unknown
+static void copy_lines(Bitu y, Bitu count)
+{
+    if (y >= RDOSGFXheight) return;
+    memcpy(dosbox_frontbuffer + y * RDOSGFXpitch, dosbox_backbuffer + y * RDOSGFXpitch,
+        std::min(count, RDOSGFXheight - y) * RDOSGFXpitch);
+}
+#endif
+
 bool GFX_StartUpdate(Bit8u * & pixels,Bitu & pitch)
 {
     pixels = (core_timing == CORE_TIMING_SYNCED) ? dosbox_framebuffers[0] : dosbox_backbuffer;
     pitch = RDOSGFXpitch;
+#ifdef PS3_CORE
+    updating = true;
+#endif
     return true;
 }
 
@@ -55,6 +75,26 @@ void GFX_EndUpdate( const Bit16u *changedLines )
     {
         VKBD_Present(dosbox_framebuffers[0], changedLines != NULL, RDOSGFXwidth, RDOSGFXheight, RDOSGFXpitch);
     }
+#ifdef PS3_CORE
+    else if (!changedLines)
+    {
+        copy_all |= updating;
+    }
+    else if (copy_all)
+    {
+        copy_lines(0, RDOSGFXheight);
+        copy_all = false;
+        dosbox_frontbuffer_uploaded = false;
+    }
+    else
+    {
+        // numbers of lines, in turns: unchanged, changed, unchanged ...
+        for (Bitu y = 0, index = 0; y < RDOSGFXheight; y += changedLines[index++])
+            if (index & 1) copy_lines(y, changedLines[index]);
+        dosbox_frontbuffer_uploaded = false;
+    }
+    updating = false;
+#else
     else if (dosbox_frontbuffer_uploaded && changedLines)
     {
         std::swap(dosbox_frontbuffer, dosbox_backbuffer);
@@ -62,6 +102,7 @@ void GFX_EndUpdate( const Bit16u *changedLines )
         // Tell dosbox to draw the next frame completely, not just the scanlines that changed.
         dosbox_gfx_cb(GFX_CallBackRedraw);
     }
+#endif
 }
 
 // Stubs

@@ -220,7 +220,11 @@ struct retro_core_option_definition option_defs_us[] = {
          { "simple", "simple (interpreter optimized for old real-mode games)" },
          { NULL, NULL },
       },
+#ifdef PS3_CORE
+      "dynamic"
+#else
       "auto"
+#endif
    },
 #else
    {
@@ -263,7 +267,11 @@ struct retro_core_option_definition option_defs_us[] = {
          { "max", "max (sets cycles to default value of the host CPU)" }, /*TO-DO: add limit*/
          { NULL, NULL },
       },
+#ifdef PS3_CORE
+      "max"
+#else
       "fixed"
+#endif
    },
    {
       "dosbox_svn_cpu_cycles_multiplier",
@@ -401,7 +409,11 @@ struct retro_core_option_definition option_defs_us[] = {
          { "true", NULL },
          { NULL, NULL },
       },
+#ifdef PS3_CORE
+      "true"
+#else
       "false"
+#endif
    },
    {
       "dosbox_svn_virtual_keyboard",
@@ -660,7 +672,11 @@ struct retro_core_option_definition option_defs_us[] = {
          { "true", NULL },
          { NULL, NULL },
       },
+#ifdef PS3_CORE
+      "true"
+#else
       "false"
+#endif
    },
    {
       "dosbox_svn_tandy",

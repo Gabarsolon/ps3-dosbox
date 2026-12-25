@@ -22,7 +22,7 @@
 #include <stddef.h>
 #include "dosbox.h"
 #include "cpu.h"
-#include "memory.h"
+#include <string.h>
 #include "debug.h"
 #include "mapper.h"
 #include "setup.h"

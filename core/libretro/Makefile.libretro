@@ -1,0 +1,58 @@
+# The core as a static library for RetroArch on the PS3, built with PSL1GHT:
+#   make -f Makefile.libretro platform=psl1ght
+# (needs PS3DEV). Our own application is built with app/CMakeLists.txt instead.
+ifneq ($(platform),psl1ght)
+$(error only platform=psl1ght is supported here)
+endif
+
+TARGET   := dosbox_svn_libretro_psl1ght.a
+CORE_DIR := ..
+WITH_FAKE_SDL := 1
+include Makefile.common
+
+CC  := $(PS3DEV)/ppu/bin/ppu-gcc
+CXX := $(PS3DEV)/ppu/bin/ppu-g++
+AR  := $(PS3DEV)/ppu/bin/ppu-ar
+
+# libco comes from co_ppc64be.c, under names of its own: RetroArch has a libco too.
+SOURCES_C := $(filter-out %/libco.c,$(SOURCES_C)) co_ppc64be.c ps3_libc.c
+SOURCES_CXX += ../../app/source/jit_probe.cpp
+
+GIT_VERSION := $(shell git rev-parse --short HEAD 2>/dev/null)
+FLAGS := -O2 -w -MMD -mcpu=cell -mno-altivec $(INCFLAGS) \
+	-D__LIBRETRO__ -DWITH_FAKE_SDL -DWORDS_BIGENDIAN=1 -DMSB_FIRST -DHAVE_STDINT_H -D__PSL1GHT__ -D__PS3__ \
+	-DPS3_CORE -DGIT_VERSION='" $(GIT_VERSION)"' -I$(PS3DEV)/ppu/include \
+	-Dco_active=dosbox_co_active -Dco_create=dosbox_co_create -Dco_delete=dosbox_co_delete -Dco_switch=dosbox_co_switch
+# One table of addresses (TOC) has to be enough for the whole core: generated
+# code calls its functions without changing r2.
+FLAGS += -mno-sum-in-toc -fno-data-sections -fno-merge-constants
+
+# CORE_TEST=1: a test build that runs /dev_hdd0/tmp/dosbox-core-test.txt (see app/source/script.h)
+ifdef CORE_TEST
+FLAGS += -DCORE_TEST
+endif
+
+OBJECTS := $(patsubst ../%,build-psl1ght/%.o,$(subst ../../app,../app,$(filter ../%,$(SOURCES_CXX) $(SOURCES_C)))) \
+	$(patsubst %,build-psl1ght/libretro/%.o,$(filter-out ../%,$(SOURCES_CXX) $(SOURCES_C)))
+
+all: $(TARGET)
+
+$(TARGET): $(OBJECTS)
+	rm -f $@
+	$(AR) rcs $@ $^
+
+build-psl1ght/libretro/%.o: %
+	@mkdir -p $(dir $@)
+	$(if $(filter %.c,$<),$(CC),$(CXX) -D_GLIBCXX11_USE_C99_STDIO) $(FLAGS) -c $< -o $@
+build-psl1ght/app/%.o: ../../app/%
+	@mkdir -p $(dir $@)
+	$(CXX) $(FLAGS) -c $< -o $@
+build-psl1ght/%.o: ../%
+	@mkdir -p $(dir $@)
+	$(if $(filter %.c,$<),$(CC),$(CXX) -D_GLIBCXX11_USE_C99_STDIO) $(FLAGS) -c $< -o $@
+
+clean:
+	rm -rf build-psl1ght $(TARGET)
+
+.PHONY: all clean
+-include $(OBJECTS:.o=.d)

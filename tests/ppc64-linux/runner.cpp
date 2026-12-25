@@ -88,6 +88,7 @@ static bool environment(unsigned cmd, void* data) {
 			{"dosbox_svn_sblaster_type", scripted ? script.sound : "none"},
 			{"dosbox_svn_gus", "false"},
 			{"dosbox_svn_virtual_keyboard", "false"},
+			{"dosbox_svn_save_overlay", "false"},
 		};
 		retro_variable* var = (retro_variable*)data;
 		var->value = NULL;

@@ -147,6 +147,13 @@ void increaseticks();
 	cycles that fits into a millisecond directly.
 */
 unsigned long long ps3_time_cpu, ps3_time_draw, ps3_time_mix;
+#if defined(PS3_CORE)
+// libretro.cpp: time spent in RetroArch, waiting for the TV included, and the
+// part of all time RetroArch needs for its own work
+extern unsigned long long ps3_time_front;
+extern double ps3_front_share;
+static unsigned long long pace_front;	// at the start of the window
+#endif
 double ps3_cycles;	// all emulated cycles, for test scripts
 static struct {
 	unsigned long long start, sleep, cpu;	// at the start of the window
@@ -158,6 +165,9 @@ static struct {
 static void pace_window(void) {
 	pace.start = ps3_time();
 	pace.cpu = ps3_time_cpu;
+#if defined(PS3_CORE)
+	pace_front = ps3_time_front;
+#endif
 	pace.sleep = 0;
 	pace.cycles = 0;
 	pace.ticks = 0;
@@ -168,6 +178,12 @@ static void pace_adjust(void) {
 	if (pace.ticks < 25) return;
 	const double cpu = (double)(ps3_time_cpu - pace.cpu) / PS3_TICKS_PER_MS;
 	double other = (double)(ps3_time() - pace.start - pace.sleep) / PS3_TICKS_PER_MS - cpu;
+#if defined(PS3_CORE)
+	other -= (double)(ps3_time_front - pace_front) / PS3_TICKS_PER_MS;
+	const double front = ps3_front_share;
+#else
+	const double front = 0;
+#endif
 	const double executed = pace.cycles - CPU_IODelayRemoved;
 	// long delays (loading a file) say nothing about the next moment
 	other /= pace.ticks;
@@ -179,7 +195,7 @@ static void pace_adjust(void) {
 		const double cost = cpu / executed;
 		if (pace.cost == 0) pace.cost = cost;
 		pace.cost += (cost - pace.cost) * 0.4;
-		double target = (0.97 * CPU_CyclePercUsed / 100 - pace.other) / pace.cost;
+		double target = (0.97 * CPU_CyclePercUsed / 100 - pace.other - front) / pace.cost;
 		if (target > CPU_CycleMax * 1.3) target = CPU_CycleMax * 1.3 + 100;
 		if (target < CPU_CycleMax * 0.5) target = CPU_CycleMax * 0.5;
 		if (target < CPU_CYCLES_LOWER_LIMIT) target = CPU_CYCLES_LOWER_LIMIT;

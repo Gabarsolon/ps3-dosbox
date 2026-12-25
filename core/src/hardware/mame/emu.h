@@ -11,7 +11,7 @@
 #include <math.h>
 #include <float.h>
 #include <stdlib.h>
-#include <memory.h>
+#include <string.h>
 
 #if C_DEBUG
 #include <stdio.h>

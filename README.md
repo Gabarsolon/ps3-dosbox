@@ -55,7 +55,7 @@ TV pictures from the PS3 with 0.4.5. The number at the top left is the frame rat
 | Recompiler runs on a real console | 20% | `██████████` 100% |
 | Speed work after console measurements | 15% | `██████████` 100% |
 
-_Last update: 2026-12-25. 0.4.5 is released. All eight test games run at the speed they should have on a real console; Duke Nukem 3D at 640x480 draws 40 pictures per second instead of 17._
+_Last update: 2026-12-25. The core also runs in RetroArch (RetroRSX) with the recompiler: built with PSL1GHT and measured on the console_
 <!-- progress:end -->
 
 ## What is tested
@@ -80,6 +80,7 @@ _Last update: 2026-12-25. 0.4.5 is released. All eight test games run at the spe
 | Leaving a game goes back to the file list (since 0.4.3) | works | PROVEN (console) |
 | Sound | reaches the TV in the game tests; nobody has judged its quality yet | PROVEN (console) for the signal only |
 | USB keyboard and mouse | not checked yet | UNKNOWN |
+| The core for RetroArch (RetroRSX 0.1.84) on the console, automatic cycles | 27 random programs in one session equal to the interpreter; Quake 39, Duke Nukem 3D at 640x480 34, Doom 35 pictures per second at 99 to 100 % speed | PROVEN (console) |
 
 ## Install
 
@@ -119,6 +120,7 @@ The log is `/dev_hdd0/dosbox/ps3-dosbox.log`. If the app closes right after star
 ## Layout
 
 - `core/`: DOSBox (libretro `dosbox-svn`, see [docs/SOURCES.md](docs/SOURCES.md)) with the changes for the PS3
+- `core/libretro/Makefile.libretro`: builds the same core for RetroArch on the PS3 ([RetroRSX](https://github.com/HunterBowTen/retroarch-ps3)), see [docs/BUILDING.md](docs/BUILDING.md). There is no release of it yet.
 - `core/src/cpu/core_dynrec/risc_ppc64be.h`: the recompiler backend
 - `app/`: the PS3 application around the core
 - `tests/`: the comparison of recompiler and interpreter

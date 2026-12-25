@@ -22,7 +22,9 @@ struct Ps3Timer {
 	Ps3Timer(unsigned long long& sum) : sum(sum), start(ps3_time()) {}
 	~Ps3Timer() { sum += ps3_time() - start; }
 };
-#define PS3_TIMER(sum) Ps3Timer ps3_timer(sum)
+#define PS3_TIMER_NAME2(line) ps3_timer_##line
+#define PS3_TIMER_NAME(line) PS3_TIMER_NAME2(line)
+#define PS3_TIMER(sum) Ps3Timer PS3_TIMER_NAME(__LINE__)(sum)
 #else
 #define PS3_TIMER(sum)
 #endif

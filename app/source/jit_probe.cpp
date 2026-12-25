@@ -8,7 +8,11 @@
 #include <unistd.h>
 #include <sys/thread.h>
 
+#ifdef PS3_CORE
+#define MARKER "/dev_hdd0/tmp/dosbox-jit-probe-running"
+#else
 #define MARKER DATA_DIR "/jit-probe-running"
+#endif
 
 extern "C" uint8_t dosbox_codecache[];
 

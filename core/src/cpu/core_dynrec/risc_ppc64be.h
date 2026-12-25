@@ -1064,8 +1064,9 @@ static void gen_store_flag_type(Bitu type) {
 
 // Put the carry of an instruction into reg_flags.
 static bool gen_make_carry(const FlagSource& source) {
+	void* const flags = (Bit8u*)&reg_flags+sizeof(reg_flags)-4;	// 8 bytes with 64-bit pointers
 	if (source.kind==FUSE_LOGIC) {
-		gen_mov_word_to_reg(FC_OP2, &reg_flags, true);
+		gen_mov_word_to_reg(FC_OP2, flags, true);
 		RLW_OP(21, FC_OP2, FC_OP2, 0, 0, 30, 0);               // clear bit 0
 	} else if ((source.kind==FUSE_ADD || source.kind==FUSE_SUB) && source.size==4) {
 		// both times: r24 is below r25
@@ -1073,10 +1074,10 @@ static bool gen_make_carry(const FlagSource& source) {
 		RLW_OP(21, HOST_R25, FC_OP2, 0, 0, 31, 0);
 		EXT_OP(FC_OP1, FC_OP2, FC_OP1, 40, 0);                 // subf: 64 bits, negative if below
 		cache_addd((30u<<26)|((Bit32u)FC_OP1<<21)|((Bit32u)FC_OP1<<16)|(1u<<11)|(31u<<6)|(1u<<5)); // rldicl op1,op1,1,63
-		gen_mov_word_to_reg(FC_OP2, &reg_flags, true);
+		gen_mov_word_to_reg(FC_OP2, flags, true);
 		RLW_OP(20, FC_OP1, FC_OP2, 0, 31, 31, 0);              // rlwimi: bit 0
 	} else return false;
-	gen_mov_word_from_reg(FC_OP2, &reg_flags, true);
+	gen_mov_word_from_reg(FC_OP2, flags, true);
 	return true;
 }
 

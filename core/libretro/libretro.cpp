@@ -175,9 +175,164 @@ static struct retro_midi_interface midi_interface;
 bool disney_init;
 
 /* callbacks */
+#ifdef PS3_CORE
+#include "ps3_time.h"
+#include "cpu.h"
+extern double ps3_cycles;
+extern unsigned long long ps3_time_draw, ps3_time_mix;
+extern bool jit_probe(const char** why);
+static bool jit_ok;
+
+/*
+    RetroArch waits for the TV and for the sound inside its functions, so the
+    automatic cycles cannot count that time as work, and how much of it is work
+    cannot be seen from here. So it is found by trying: the share kept free for
+    RetroArch falls a little three times a second, which lets the cycles rise, and
+    grows as soon as the frames together take longer than they should.
+*/
+unsigned long long ps3_time_front;
+#define FRONT_SHARE_MAX 0.12    /* measured: up to 1.8 ms per frame at 640x480 */
+double ps3_front_share = 0.05;
+static unsigned long long frame_begin, frame_end;
+static unsigned long long part_video, part_audio, part_between;	/* parts of ps3_time_front */
+static retro_video_refresh_t front_video;
+static retro_audio_sample_batch_t front_audio;
+#ifdef CORE_TEST
+static unsigned video_count[2];     /* old picture again, new picture */
+static unsigned long long video_least[2] = { ~0ull, ~0ull };
+#endif
+static void timed_video(const void *data, unsigned width, unsigned height, size_t pitch)
+{
+    PS3_TIMER(ps3_time_front);
+    PS3_TIMER(part_video);
+#ifdef CORE_TEST
+    const unsigned long long start = ps3_time();
+    front_video(data, width, height, pitch);
+    const unsigned long long time = ps3_time() - start;
+    const int kind = data != NULL;
+    video_count[kind]++;
+    if (time < video_least[kind]) video_least[kind] = time;
+#else
+    front_video(data, width, height, pitch);
+#endif
+}
+static size_t timed_audio(const int16_t *data, size_t frames)
+{
+    PS3_TIMER(ps3_time_front);
+    PS3_TIMER(part_audio);
+    return front_audio(data, frames);
+}
+
+#ifdef CORE_TEST
+/* Test builds only: runs the key presses of a test script (tests/games) and logs its parts. */
+#include "../../app/source/script.h"
+extern void VGA_CountFrames(bool on);
+extern unsigned VGA_CountedFrames(void);
+extern void keyboard_event(bool down, unsigned keycode, uint32_t character, uint16_t key_modifiers);
+static void run_test(void)
+{
+    static Script script;
+    static int frame = -1, first;
+    static unsigned long long start, cpu, draw, mix;
+    static double cycles;
+    if (frame < 0)
+    {
+        if (!script.load("/dev_hdd0/tmp/dosbox-core-test.txt")) script.frames = -1;
+        else VGA_CountFrames(true);
+        frame = 0;
+    }
+    if (frame > script.frames)
+        return;
+    const char* mark = frame == script.frames ? "end" : script.mark(frame);
+    if (!frame || mark)
+    {
+        const unsigned long long now = ps3_time();
+        const unsigned pictures = VGA_CountedFrames();
+        const double ms = (double)(now - start) / PS3_TICKS_PER_MS;
+        if (frame)
+            log_cb(RETRO_LOG_INFO, "[dosbox] test %s: frames %d-%d, %.1f%% speed, cpu %.1f%%, video %.1f%%, audio %.1f%%, between %.1f%%, %.0f cycles/ms, %.1f pictures/s, share %.1f%%, drawing %.1f%%, mixing %.1f%%, %u old at least %.2f ms, %u new at least %.2f ms\n",
+                mark, first, frame, (frame - first) / 60. / ms * 1e5, (ps3_time_cpu - cpu) * 100. / (now - start),
+                part_video * 100. / (now - start), part_audio * 100. / (now - start), part_between * 100. / (now - start),
+                (ps3_cycles - cycles) / ((frame - first) * 1000 / 60.), pictures / ms * 1e3, ps3_front_share * 100,
+                (ps3_time_draw - draw) * 100. / (now - start), (ps3_time_mix - mix) * 100. / (now - start),
+                video_count[0], (double)video_least[0] / PS3_TICKS_PER_MS, video_count[1], (double)video_least[1] / PS3_TICKS_PER_MS);
+        video_count[0] = video_count[1] = 0; video_least[0] = video_least[1] = ~0ull;
+        start = now; cpu = ps3_time_cpu; draw = ps3_time_draw; mix = ps3_time_mix; cycles = ps3_cycles; first = frame;
+        part_video = part_audio = part_between = 0;
+    }
+    script.keys(frame, [](bool down, int key) { keyboard_event(down, key, 0, 0); });
+    frame++;
+}
+#endif
+
+/* At the start of each frame. Logs the speed every ten seconds. */
+static void measure_frame(double fps)
+{
+    static unsigned long long since, cpu;
+    static double cycles;
+    static unsigned frames, late;
+    const unsigned long long now = ps3_time();
+    if (frame_end)
+    {
+        ps3_time_front += now - frame_end;
+        part_between += now - frame_end;
+    }
+    if (frame_begin)
+    {
+        static double window;
+        static int count;
+        const double taken = (now - frame_begin) / (PS3_TICKS_PER_MS * 1000.0 / fps);
+        if (taken > 1.04)
+            late++;
+        if (taken < 3)      // others load from the disk, which says nothing about the cycles
+        {
+            window += taken;
+            count++;
+        }
+        if (count == 20)
+        {
+            const double excess = window / count - 1;
+            if (excess > 0.006)
+                ps3_front_share = std::min(ps3_front_share + std::min(excess * 0.6 + 0.005, 0.04), FRONT_SHARE_MAX);
+            else
+                ps3_front_share = std::max(ps3_front_share - 0.004, 0.0);
+            window = count = 0;
+        }
+    }
+    frame_begin = now;
+#ifdef CORE_TEST
+    run_test();
+    return;
+#endif
+    if (++frames < 600)
+        return;
+    if (since)
+    {
+        const double per_frame = 1.0 / (PS3_TICKS_PER_MS * frames);
+        log_cb(RETRO_LOG_INFO, "[dosbox] %.1f%% speed, %u of %u frames late, cpu %.1f%%, RetroArch %.1f%%, %.0f cycles/ms; "
+            "ms per frame: all %.2f, cpu %.2f, video %.2f, audio %.2f, between %.2f\n",
+            frames / fps * PS3_TICKS_PER_MS * 1e5 / (now - since), late, frames, (ps3_time_cpu - cpu) * 100.0 / (now - since),
+            ps3_front_share * 100, (ps3_cycles - cycles) / (frames * 1000 / fps),
+            (now - since) * per_frame, (ps3_time_cpu - cpu) * per_frame,
+            part_video * per_frame, part_audio * per_frame, part_between * per_frame);
+    }
+    part_video = part_audio = part_between = 0;
+    since = now;
+    cpu = ps3_time_cpu;
+    cycles = ps3_cycles;
+    frames = late = 0;
+}
+
+void retro_set_video_refresh(retro_video_refresh_t cb) { front_video = cb; video_cb = timed_video; }
+#else
 void retro_set_video_refresh(retro_video_refresh_t cb) { video_cb = cb; }
+#endif
 void retro_set_audio_sample(retro_audio_sample_t cb) { }
+#ifdef PS3_CORE
+void retro_set_audio_sample_batch(retro_audio_sample_batch_t cb) { front_audio = cb; audio_batch_cb = timed_audio; }
+#else
 void retro_set_audio_sample_batch(retro_audio_sample_batch_t cb) { audio_batch_cb = cb; }
+#endif
 void retro_set_input_poll(retro_input_poll_t cb) { poll_cb = cb; }
 void retro_set_input_state(retro_input_state_t cb) { input_cb = cb; }
 
@@ -1030,7 +1185,11 @@ void check_variables()
         var.key = "dosbox_svn_cpu_core";
         var.value = NULL;
         if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+#ifdef PS3_CORE
+            update_dosbox_variable(false, "cpu", "core", jit_ok ? var.value : "normal");
+#else
             update_dosbox_variable(false, "cpu", "core", var.value);
+#endif
 
         var.key = "dosbox_svn_aspect_correction";
         var.value = NULL;
@@ -1438,6 +1597,12 @@ void retro_init (void)
 {
     log_cb(RETRO_LOG_INFO, "[dosbox] Staring retro_init\n");
 
+#ifdef PS3_CORE
+    const char *why;
+    jit_ok = jit_probe(&why);
+    log_cb(RETRO_LOG_INFO, "[dosbox] recompiler: %s%s\n", jit_ok ? "available" : "NOT available: ", why);
+#endif
+
     RDOSGFXcolorMode = RETRO_PIXEL_FORMAT_XRGB8888;
     environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &RDOSGFXcolorMode);
 
@@ -1556,6 +1721,10 @@ bool retro_load_game_special(unsigned game_type, const struct retro_game_info *i
 
 void retro_run (void)
 {
+#ifdef PS3_CORE
+    measure_frame(currentFPS);
+    struct FrameEnd { ~FrameEnd() { frame_end = ps3_time(); } } at_end;
+#endif
     /* TO-DO: Add a core option for this */
     if (dosbox_exit && emuThread) {
         co_delete(emuThread);

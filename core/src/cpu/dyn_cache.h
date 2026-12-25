@@ -692,13 +692,17 @@ static bool cache_initialized = false;
    The section is placed by the linker script; it takes no space in the file. */
 #define DYN_CODECACHE_STR2(x) #x
 #define DYN_CODECACHE_STR(x) DYN_CODECACHE_STR2(x)
-#ifdef __lv2ppu__
-#define DYN_CODECACHE_FLAGS "ax"
+#ifdef PS3_CORE
+/* RetroArch links with the linker script of its SDK. A section named .text.*
+   gets into the text segment with it, but then takes space in the file. */
+#define DYN_CODECACHE_SECTION ".text.dosbox_codecache,\"ax\",@progbits"
+#elif defined(__lv2ppu__)
+#define DYN_CODECACHE_SECTION ".dosbox_codecache,\"ax\",@nobits"
 #else
-#define DYN_CODECACHE_FLAGS "awx"
+#define DYN_CODECACHE_SECTION ".dosbox_codecache,\"awx\",@nobits"
 #endif
 __asm__(
-	"	.pushsection .dosbox_codecache,\"" DYN_CODECACHE_FLAGS "\",@nobits\n"
+	"	.pushsection " DYN_CODECACHE_SECTION "\n"
 	"	.balign 65536\n"
 	"	.globl dosbox_codecache\n"
 	"dosbox_codecache:\n"

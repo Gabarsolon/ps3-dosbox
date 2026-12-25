@@ -18,6 +18,7 @@
 - `include/cpu.h`: `cpu.direction` is 32 bits wide.
 - `include/config.h`, `libretro/ps3_compat.h`, `libretro/ps3_libc.c`: PS3DK's C library.
 - `libretro/co_ppc64be.c`: own coroutine switch, because libco keeps its code in a data array.
+- `libretro/Makefile.libretro`, `PS3_CORE` in `libretro/libretro.cpp`, `libretro_gfx.cpp`, `libretro_core_options.h` and `src/dosbox.cpp`: the core for RetroArch, built with PSL1GHT. RetroArch and RetroRSX are not part of this repository.
 - Two errors that every recompiler backend of this core has, found by the tests here:
   - `SAHF` dropped the overflow flag of the instruction before it.
   - `IMUL` reported an overflow for results of exactly -32768, 32767 and the 32-bit limits.
