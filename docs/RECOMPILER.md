@@ -25,6 +25,7 @@ DOSBox's `dynrec` core turns blocks of x86 code into calls and short instruction
 | r27 | host address of the guest memory at 1 MB |
 | r28 | type of the flags in r24 to r26; 0 = the flags are in memory. Layout: see below |
 | r29 | address of the current memory operand |
+| f14-f31, cr2 | x87 values, result of the last x87 comparison; only inside a block |
 | r30 | size of the memory that can be read without the page table; 0 while paging is on or A20 is off |
 | r31 | x86 registers; the segment registers are reached from here too |
 
@@ -36,6 +37,9 @@ r28: bits 0-7 the type; bits 8-13 the type of a later inc or dec, which keeps th
 - Changed x86 registers are written to memory before C functions, exceptions and the end of a run of blocks, not after each instruction.
 - Flags stay in registers, also from one block to the next. The translator looks ahead: flags that are overwritten before use are not kept, and compare plus conditional jump become one PowerPC compare and branch.
 - Programs of DOS extenders use segments that start at address 0. Their blocks are marked as flat: no segment base is added, and reads above 1 MB skip the page table. An instruction that loads DS or SS ends such a block, and the core translates again when the segments are different.
+- Programs made with DJGPP (Quake) start their segments at another address and run with paging. Their blocks are flat too: the base is a constant in the code, and every access looks at the page table. The block remembers the base; blocks and the table of return targets are only used with the same one. If a page is missing, the C function of the rare case runs the program's page fault handler inside the access and goes on, so the registers need not be exact there. If a handler does something else for a long time, this mode is switched off.
+- Common x87 instructions of flat blocks become FPU instructions (`ppc64be_x87.h`, `ppc64be_fpstate.h`). The top of the stack is a constant that is checked once per block. Values stay in f14 to f31, and FXCH only renames them. Changed values and tags are written to memory at the end of the block and before other code needs them. FIST is made for the rounding mode of the moment, which is part of the check. Loading the control word ends the block.
+- String moves and fills go page by page instead of element by element, also into the video memory window of 256-color modes.
 - Other memory accesses, push and pop use the page table directly. Only pages with a handler and accesses across a page end call a function; that code is outside the main path.
 - The examined bytes behind a block count as part of the block, so changing them discards it.
 - A conditional jump at the start of a block does not know the flags. The translator looks at the type that is there at that moment, compares for this type and checks it first; other types take the decoder's way.
@@ -54,12 +58,15 @@ The PPE starts instructions strictly in order, up to two per cycle. A simple res
 - folds known addresses: such reads need no check, and writes to one page share the page table lookup;
 - uses a value that was just stored to a known address instead of loading it;
 - drops results that nobody uses;
+- with paging, lets accesses near each other (same register or constant page) share one lookup;
 - gives temporary values other registers and orders everything by the longest way to the end;
 - loads before the address check is finished. The address is cut to the size of the guest memory first, and the memory is allocated large enough, so this load is always valid.
 
-The guest registers are not exact at each memory access then. That is safe because these blocks run only without paging, where no access raises an exception. One case is left: a write that changes the running block stops it at once and needs exact registers. A stretch with a write to a known address inside its own block therefore stays as it was. A write to its own block through a register is not recognized (no program that does this is known). The test for "running block" uses EIP, so the code for rare cases stores EIP before a write; until 0.4.3 it did not, and Duke Nukem 3D quit.
+The guest registers are not exact at each memory access then. That is safe because no access raises an exception in these blocks: without paging none can, and with paging the handler runs inside the access. One case is left: a write that changes the running block stops it at once and needs exact registers. A stretch with a write to a known address inside its own block therefore stays as it was. A write to its own block through a register is not recognized (no program that does this is known). The test for "running block" uses EIP, so the code for rare cases stores EIP before a write; until 0.4.3 it did not, and Duke Nukem 3D quit.
 
 The code for rare cases saves the temporary registers that the stretch chose itself. A temporary register from before the stretch is lost behind the first such access and must not be read again; until 0.4.3 it was, and Doom drew wrong textures. If there are not enough registers, the stretch is tried again with less sharing, then in the old order, and else stays as it was (about 3 % of the executed code in the rally game).
+
+A temporary register that only passes through a stretch, such as a prepared argument of a function, must not be given to another value. This was missing until 0.4.4; no fault in a game is known from it.
 
 The rally game at fixed 160000 cycles took 63 % of the PPE time without this pass and 45 % with it (PROVEN, console).
 

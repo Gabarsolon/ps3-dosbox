@@ -270,6 +270,11 @@ def base(reg):
     return ["add %s,[gs:codebase]" % reg] if flat else []
 
 
+def forget(reg):
+    """the address where DOS loads the program is not the same everywhere (nor are the flags of adding it)"""
+    return ["xor %s,%s" % (reg, reg)] if flat else []
+
+
 def i_missing():
     """takes pages of the data area away; the next access gets a page fault"""
     pages = ["and byte [%d],0FEh" % (0x301000 + 4 * ((DATA >> 12) + R.choice([0, 0, 0, 1, R.randrange(0, 20)]))) for _ in range(R.randrange(1, 4))]
@@ -295,11 +300,11 @@ def i_flow():
         return call + (["add esp,4"] if body[-1] == "ret" else [])
     if k == 5:
         r = "bx" if bits == 16 else "ebx"
-        return ["mov %s,%s" % (r, l)] + base(r) + ["jmp " + r, "inc eax", l + ":"]
+        return ["mov %s,%s" % (r, l)] + base(r) + ["jmp " + r, "inc eax", l + ":"] + forget(r)
     if k == 6:
         l2 = new_label()
         r = "si" if bits == 16 else "esi"
-        return ["mov %s,%s" % (r, l)] + base(r) + ["call " + r, "jmp " + l2, l + ":", "xor edx,%d" % imm(), "ret", l2 + ":"]
+        return ["mov %s,%s" % (r, l)] + base(r) + ["call " + r, "jmp " + l2, l + ":", "xor edx,%d" % imm(), "ret", l2 + ":"] + forget(r)
     if k == 7:
         return ["%s %s" % ("jcxz" if R.random() < 0.5 else "jecxz", l), "inc edx", l + ":"]
     # self modifying: change the constant of the following instruction
