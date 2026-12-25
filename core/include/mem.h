@@ -39,6 +39,7 @@ HostPt GetMemBase(void);
 // The limit is 0 while paging is on or the A20 line is off.
 extern HostPt mem_linear_base;
 extern Bit32u mem_linear_limit;
+extern Bit32u mem_linear_mask;	// x & mem_linear_mask can always be read
 void MEM_UpdateLinear(void);
 
 bool MEM_A20_Enabled(void);

@@ -845,9 +845,10 @@ static void gen_jump_code(Bit32u target) {
 
 // stack frame: 112 bytes ABI area (linkage and parameter save), then r14-r31
 // and two values for the flags subroutine
-#define PPC_FRAME_SIZE 288
+#define PPC_FRAME_SIZE 384
 #define PPC_FRAME_LR 256
 #define PPC_FRAME_R3 264
+#define PPC_FRAME_SAVE 272	// 11 values, see slow_path_save()
 #define PPC_FRAME_REGS 112
 #define PPC_SAVED_REGS 18
 

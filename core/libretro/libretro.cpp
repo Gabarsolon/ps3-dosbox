@@ -495,6 +495,7 @@ bool unmount_disk_image(char *path)
 bool compare_dosbox_variable(std::string section_string, std::string var_string, std::string val_string)
 {
     bool ret = false;
+    if (!control) return false; /* the program has ended already */
     Section* section = control->GetSection(section_string);
     Section_prop *secprop = static_cast <Section_prop*>(section);
     if (secprop)
@@ -506,6 +507,7 @@ bool compare_dosbox_variable(std::string section_string, std::string var_string,
 bool update_dosbox_variable(bool autoexec, std::string section_string, std::string var_string, std::string val_string)
 {
     bool ret = false;
+    if (!control) return false;
     if (dosbox_initialiazed)
     {
         if (compare_dosbox_variable(section_string, var_string, val_string))

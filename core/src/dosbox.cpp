@@ -178,7 +178,7 @@ static void pace_adjust(void) {
 		const double cost = cpu / executed;
 		if (pace.cost == 0) pace.cost = cost;
 		pace.cost += (cost - pace.cost) * 0.4;
-		double target = (0.93 * CPU_CyclePercUsed / 100 - pace.other) / pace.cost;
+		double target = (0.97 * CPU_CyclePercUsed / 100 - pace.other) / pace.cost;
 		if (target > CPU_CycleMax * 1.3) target = CPU_CycleMax * 1.3 + 100;
 		if (target < CPU_CycleMax * 0.5) target = CPU_CycleMax * 0.5;
 		if (target < CPU_CYCLES_LOWER_LIMIT) target = CPU_CYCLES_LOWER_LIMIT;

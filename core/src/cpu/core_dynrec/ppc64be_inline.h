@@ -61,7 +61,7 @@ static bool dyn_flat;
 static bool dyn_linear;	// most reads are from memory above 1 MB
 
 static bool dyn_is_flat(void) {
-	return cpu.code.big && !SegPhys(cs) && !SegPhys(ds) && !SegPhys(ss) && cpu.stack.mask==0xFFFFFFFF;
+	return cpu.code.big && mem_linear_limit && !SegPhys(cs) && !SegPhys(ds) && !SegPhys(ss) && cpu.stack.mask==0xFFFFFFFF;
 }
 
 /*
@@ -69,8 +69,8 @@ static bool dyn_is_flat(void) {
 	cases (page without host memory, access across a page border) are handled
 	by the C functions, called from code at the end of the block.
 */
-enum SlowKind { SLOW_READ, SLOW_WRITE, SLOW_PUSH, SLOW_POP, SLOW_PUSHA, SLOW_POPA, SLOW_LINEAR };
-static struct {
+enum SlowKind { SLOW_NONE, SLOW_READ, SLOW_WRITE, SLOW_PUSH, SLOW_POP, SLOW_PUSHA, SLOW_POPA, SLOW_LINEAR };
+struct SlowPath {
 	SlowKind kind;
 	const Bit8u* branches[2];
 	const Bit8u* back;
@@ -78,7 +78,13 @@ static struct {
 	Bitu size;
 	Bitu eip_change,cycles;
 	Bit32u valid,dirty;	// at the branches
-} slow_paths[129];
+	// after the scheduler (ppc64be_sched.h)
+	bool moved;			// addr of a SLOW_LINEAR is 1 MB less
+	bool is_number;		// the address is number, not in a register
+	Bit32u number;
+	Bit32u save,save_cr;	// registers that the rare case has to keep
+};
+static SlowPath slow_paths[129];
 static Bitu slow_paths_used = 0;
 
 // r9 = host address of the guest address in reg; clobbers r0
@@ -120,6 +126,8 @@ static void slow_path_done(SlowKind kind,HostReg addr,HostReg val,Bitu size) {
 	auto& slow = slow_paths[slow_paths_used++];
 	if (!decode.cycles) decode.cycles++;
 	slow.kind = kind;
+	slow.moved = slow.is_number = false;
+	slow.save = slow.save_cr = 0;
 	slow.addr = addr;
 	slow.val = val;
 	slow.size = size;
@@ -215,9 +223,32 @@ static void gen_call_code(void* func) {
 	cache.pos += do_gen_call(func, (Bit32u*)cache.pos, false);
 }
 
+// keep registers over the call for a rare case
+static void slow_path_save(Bit32u regs,Bit32u crs,bool restore) {
+	Bitu slot = PPC_FRAME_SAVE;
+	if (crs) {
+		Bit32u mask = 0;
+		for (Bitu c=0;c<8;c++) if (crs>>c & 1) mask |= 0x80>>c;
+		if (restore) {
+			IMM_OP(32, HOST_R0, HOST_R1, slot);                         // lwz r0
+			cache_addd(0x7C000120 | mask<<12);                          // mtcrf mask,r0
+		} else {
+			cache_addd(0x7C000026);                                     // mfcr r0
+			IMM_OP(36, HOST_R0, HOST_R1, slot);                         // stw r0
+		}
+	}
+	for (Bitu r=3;r<=12;r++) if (regs>>r & 1) IMM_OP(restore ? 58 : 62, r, HOST_R1, slot+(r-2)*8); // ld/std
+}
+
+static void dyn_schedule(void);
 static void dyn_fill_slow_paths(void) {
+	dyn_schedule();
+#ifdef DRC_BLOCK_LOG
+	drc_hot_end=cache.pos;
+#endif
 	for (Bitu i=0; i<slow_paths_used; i++) {
 		auto& slow = slow_paths[i];
+		if (slow.kind==SLOW_NONE) continue;
 		for (const Bit8u* b : slow.branches) if (b) {
 			const Bits len = cache.pos-b;
 			if (len>=0x8000) E_Exit("DYNREC: branch out of range");
@@ -225,6 +256,10 @@ static void dyn_fill_slow_paths(void) {
 		}
 		mir_start(slow.valid, slow.dirty);
 		if (slow.kind==SLOW_LINEAR) {
+			if (slow.moved) {
+				IMM_OP(15, FC_OP2, slow.addr, 16);                      // addis r4,addr,16
+				slow.addr = FC_OP2;
+			}
 			// the same with the TLB; if that is not possible either, call the function
 			gen_host_address(slow.addr, slow.size, false);
 			gen_guest_load(slow.val, slow.size);
@@ -233,6 +268,17 @@ static void dyn_fill_slow_paths(void) {
 			slow.kind = SLOW_READ;
 		}
 		const bool all = slow.kind>=SLOW_PUSH && slow.kind<=SLOW_POPA;
+		if (slow.moved) {
+			slow_path_save(slow.save, slow.save_cr, false);
+			if (slow.kind==SLOW_WRITE) {
+				// first, the code below changes r8
+				gen_mov_regs(FC_OP2, slow.val);
+				slow.val = FC_OP2;
+				if (slow.is_number) gen_mov_dword_to_reg_imm(FC_OP1, slow.number);
+				else gen_load_param_reg(slow.addr, 0);
+				slow.addr = FC_OP1;
+			}
+		}
 		mir_store(mir_dirty & (all ? MIR_MEMORY : 1u<<MIR_CYCLES));
 		if (all) {
 			gen_call_stub(flags_store_addr);
@@ -270,6 +316,7 @@ static void dyn_fill_slow_paths(void) {
 				if (slow.size==1) gen_mov_byte_to_reg_low(slow.val, &core_dynrec.readdata);
 				else gen_mov_word_to_reg(slow.val, &core_dynrec.readdata, slow.size==4);
 			}
+			if (slow.moved) slow_path_save(slow.save, slow.save_cr, true);
 		}
 		gen_jump_code(ppc_addr32(slow.back));
 		mir_unreachable();
@@ -588,3 +635,4 @@ static void dyn_make_exit_flags(Bitu way) {
 }
 
 #include "ppc64be_direct.h"
+#include "ppc64be_sched.h"

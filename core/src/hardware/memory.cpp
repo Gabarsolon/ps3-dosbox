@@ -25,6 +25,9 @@
 #include "regs.h"
 
 #include <string.h>
+#if defined(__linux__) && defined(__powerpc64__)
+#include <sys/mman.h>
+#endif
 
 #define PAGES_IN_BLOCK	((1024*1024)/MEM_PAGE_SIZE)
 #define SAFE_MEMORY	32
@@ -59,6 +62,7 @@ static struct MemoryBlock {
 HostPt MemBase;
 DYN_HOT HostPt mem_linear_base;
 DYN_HOT Bit32u mem_linear_limit = 0;
+Bit32u mem_linear_mask = 0;
 
 class IllegalPageHandler : public PageHandler {
 public:
@@ -575,7 +579,17 @@ public:
 			LOG_MSG("Memory sizes above %d MB are NOT recommended.",SAFE_MEMORY - 1);
 			LOG_MSG("Stick with the default values unless you are absolutely certain.");
 		}
-		MemBase = new(std::nothrow) Bit8u[memsize*1024*1024];
+		// behind 1 MB there is room for a power of 2, see mem_linear_mask
+		mem_linear_mask = 0xFFFFF;
+		while (mem_linear_mask+1<(memsize-1)*1024*1024) mem_linear_mask = mem_linear_mask*2+1;
+		const Bitu room = 0x100000+(Bitu)mem_linear_mask+1+8;
+#if defined(__linux__) && defined(__powerpc64__)
+		// tests: a low address like on the console
+		MemBase = (HostPt)mmap((void*)0x20000000, room, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
+		if (MemBase==(HostPt)MAP_FAILED) MemBase = 0;
+#else
+		MemBase = new(std::nothrow) Bit8u[room];
+#endif
 		if (!MemBase) E_Exit("Can't allocate main memory of %" sBitfs(d) " MB",memsize);
 		/* Clear the memory, as new doesn't always give zeroed memory
 		 * (Visual C debug mode). We want zeroed memory though. */
@@ -610,7 +624,9 @@ public:
 		MEM_A20_Enable(false);
 	}
 	~MEMORY(){
+#if !(defined(__linux__) && defined(__powerpc64__))
 		delete [] MemBase;
+#endif
 		delete [] memory.phandlers;
 		delete [] memory.mhandles;
 	}
