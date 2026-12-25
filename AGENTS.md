@@ -29,4 +29,5 @@ Goal: DOS games on the PS3 at a good speed, with the recompiler. Owner: Gabarsol
 - The rally game starts with the smallest window and low quality. Measure at the highest settings too (Game Options, Visual Display).
 - A program's own address differs between emulators, so a test must not save it. Test runs at the same time need separate folders for the files the game writes.
 - RPCS3 needs the text segment marked writable in the ELF file. Programs that change their own code give wrong results there.
+- The app cannot restart into its own `EBOOT.BIN` (signed for the XMB): the console ends in the XMB, and `sceNpDrmProcessExitSpawn2` returns 80029530. It restarts into `USRDIR/DOSBOX.SELF`, the same program with a plain signature. PROVEN on the console with 0.4.3. RPCS3 accepts all three, so it does not show this fault.
 - An SPE program ends with `sys_spu_thread_exit()`. Returning from `main()` hangs the app at its end. After a run in RPCS3 look for `fatal` in its log and check that the process finished.
