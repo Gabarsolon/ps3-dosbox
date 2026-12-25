@@ -2,7 +2,7 @@
 
 DOSBox for the PS3 with a recompiler for the console's PowerPC CPU. The older port, DoPsBox (2011), has only the interpreter.
 
-This is still a pre-release: controls and most games need testing by people.
+Eight games were tested on a console by scripts. Controls and other games still need testing by people.
 
 ## 🚀 Faster
 

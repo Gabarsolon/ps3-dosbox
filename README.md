@@ -26,7 +26,7 @@ Game speed was 95 to 100 % in these parts. Loading and menus are slower (87 to 9
 | Warcraft II demo, 640x480 | - | full speed; the picture only changes where something moves |
 | Day of the Tentacle demo | 7 | full speed; the introduction is drawn at this pace |
 
-Except for the rally game, these are numbers of the 0.4.5 test build, which is not released yet. The last release is 0.4.4.
+Except for the rally game, these numbers were measured with 0.4.5.
 
 <!-- progress:start -->
 ## Progress
@@ -43,7 +43,7 @@ Except for the rally game, these are numbers of the 0.4.5 test build, which is n
 | Recompiler runs on a real console | 20% | `██████████` 100% |
 | Speed work after console measurements | 15% | `██████████` 100% |
 
-_Last update: 2026-12-25. All eight test games run at the speed they should have on a real console. Duke Nukem 3D at 640x480 draws 40 pictures per second instead of 17 (0.4.5 test build, not released)._
+_Last update: 2026-12-25. 0.4.5 is released. All eight test games run at the speed they should have on a real console; Duke Nukem 3D at 640x480 draws 40 pictures per second instead of 17._
 <!-- progress:end -->
 
 ## What is tested

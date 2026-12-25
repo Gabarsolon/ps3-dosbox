@@ -1,6 +1,6 @@
 {
   "updated": "2026-12-25",
-  "note": "All eight test games run at the speed they should have on a real console. Duke Nukem 3D at 640x480 draws 40 pictures per second instead of 17 (0.4.5 test build, not released).",
+  "note": "0.4.5 is released. All eight test games run at the speed they should have on a real console; Duke Nukem 3D at 640x480 draws 40 pictures per second instead of 17.",
   "stages": [
     {
       "name": "64-bit PowerPC recompiler, tested against the interpreter",
