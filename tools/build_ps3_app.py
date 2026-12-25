@@ -67,6 +67,8 @@ def main(sdk):
     usrdir = staging / "USRDIR"
     (usrdir / "dos").mkdir(parents=True)
     run(sdk / "bin/make_self_npdrm.exe", elf, usrdir / "EBOOT.BIN", CONTENT_ID)
+    # the app starts this one again after a game: see restart() in main.cpp
+    run(sdk / "bin/make_self.exe", elf, usrdir / "DOSBOX.SELF")
     major, minor, patch = version().split(".")
     app_version = f"{int(major):02d}.{int(minor)}{int(patch)}"
     sfo = staging / "PARAM.SFO"

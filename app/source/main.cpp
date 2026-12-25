@@ -12,9 +12,6 @@
 #include <sys/process.h>
 #include <sys/systime.h>
 #include <sysutil/sysutil.h>
-#include <cell/np/drm.h>
-#include <cell/np/init.h>
-#include <cell/sysmodule.h>
 #include "libretro.h"
 
 SYS_PROCESS_PARAM(1001, 0x100000);
@@ -465,19 +462,14 @@ void save_picture(const uint32_t* pixels, unsigned w, unsigned h, size_t pitch, 
 
 // The core cannot be started twice in one process: start the app again.
 static void restart(void) {
-	static const char self[] = "/dev_hdd0/game/PS3DOSBOX/USRDIR/EBOOT.BIN";
-	static uint8_t pool[128 * 1024] __attribute__((aligned(16)));
-	log_line("restart");
-	// The file is signed as an application of the hard disk, which needs its own call.
-	// These calls only come back if they fail.
-	int rc = cellSysmoduleLoadModule(CELL_SYSMODULE_SYSUTIL_NP);
-	log_line("restart: module %08x", (unsigned)rc);
-	rc = sceNpDrmProcessExitSpawn2(NULL, self, NULL, NULL, 0, 0, 1001, SYS_PROCESS_SPAWN_STACK_SIZE_1M);
-	log_line("restart: first try %08x", (unsigned)rc);
-	rc = sceNpInit(sizeof(pool), pool);
-	log_line("restart: init %08x", (unsigned)rc);
-	rc = sceNpDrmProcessExitSpawn2(NULL, self, NULL, NULL, 0, 0, 1001, SYS_PROCESS_SPAWN_STACK_SIZE_1M);
-	log_line("restart: second try %08x", (unsigned)rc);
+	// EBOOT.BIN is signed for the XMB. The console starts it from there only: the plain call
+	// ends in the XMB, and sceNpDrmProcessExitSpawn2 returns 80029530. DOSBOX.SELF is the
+	// same program with a plain signature.
+	static const char self[] = "/dev_hdd0/game/PS3DOSBOX/USRDIR/DOSBOX.SELF";
+	FILE* f = fopen(self, "rb");
+	log_line(f ? "restart" : "restart: DOSBOX.SELF is missing");
+	if (!f) return;
+	fclose(f);
 	sysProcessExitSpawn2(self, NULL, NULL, NULL, 0, 1001, SYS_PROCESS_SPAWN_STACK_SIZE_1M);
 }
 
